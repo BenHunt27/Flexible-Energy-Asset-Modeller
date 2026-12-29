@@ -87,3 +87,19 @@ __all__ = list(__all__) + [
     'BMAcceptanceClassifier', 'CausalForecasterConfig', 'CausalGBForecaster',
     'CausalVintageTable', 'CorrelatedScenarioEngine', 'LEARPriceForecaster', 'slice_market_scenario',
 ]
+
+from gbflex.benchmark.crn_runner import CRNMonteCarloRunner, StrategySpec
+from gbflex.benchmark.financial_overlays import (
+    BESSFinancialConfig, ElectrolyserFinancialConfig, LDESFinancialConfig,
+    compute_irr, compute_npv, evaluate_bess_financials,
+    evaluate_electrolyser_financials, evaluate_ldes_financials,
+)
+from gbflex.benchmark.scorecard import (
+    compute_distribution_stats, format_mc_scorecard_table, load_mc_results, save_mc_results,
+)
+__all__ = list(__all__) + [
+    'BESSFinancialConfig', 'CRNMonteCarloRunner', 'ElectrolyserFinancialConfig',
+    'LDESFinancialConfig', 'StrategySpec', 'compute_distribution_stats', 'compute_irr',
+    'compute_npv', 'evaluate_bess_financials', 'evaluate_electrolyser_financials',
+    'evaluate_ldes_financials', 'format_mc_scorecard_table', 'load_mc_results', 'save_mc_results',
+]
