@@ -1151,12 +1151,13 @@ class LiIonBESS(BaseAsset):
         p_dis = min(max(net_cmd, 0.0), self.cfg.p_max_mw)
         p_ch = min(max(-net_cmd, 0.0), self.cfg.p_max_mw)
 
-        # EAC response energy draw (proportional to contracted dynamic response MW)
-        resp_mw = (
-            eac_action.r_dcl + eac_action.r_dch
-            + eac_action.r_dml + eac_action.r_dmh
-            + eac_action.r_drl + eac_action.r_drh
-        )
+        # Directional EAC response energy draw:
+        # Low-frequency dips (freq_draw_pu >= 0) draw ONLY from Low services (DCL/DML/DRL);
+        # High-frequency surges (freq_draw_pu < 0) absorb ONLY via High services (DCH/DMH/DRH).
+        if freq_draw_pu >= 0.0:
+            resp_mw = eac_action.r_dcl + eac_action.r_dml + eac_action.r_drl
+        else:
+            resp_mw = eac_action.r_dch + eac_action.r_dmh + eac_action.r_drh
         freq_mwh_req = resp_mw * freq_draw_pu  # + = discharge from grid frequency dip
 
         # Apply self-discharge across total energy and virtual Xu buckets consistently

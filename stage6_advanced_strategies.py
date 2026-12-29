@@ -745,12 +745,13 @@ def solve_two_stage_stochastic_cvar_milp(
             p_ch_mean[1:] += w_s * np.maximum(0.0, x[m["off_ch_rec"] : m["off_ch_rec"] + H_rec])
             p_dis_mean[1:] += w_s * np.maximum(0.0, x[m["off_dis_rec"] : m["off_dis_rec"] + H_rec])
             p_bid_mean[1:] += w_s * np.maximum(0.0, x[m["off_bid_rec"] : m["off_bid_rec"] + H_rec])
-            p_off_mean[1:] += w_s * np.maximum(0.0, x[m["off_off_rec"] : m["off_off_rec"] + H_rec])
+            p_off_mean[1:] += w_s * np.maximum(0.0, x[m["off_off_rec"]: m["off_off_rec"] + H_rec])
 
     fwd_pn = tuple(float(p_dis_mean[k] - p_ch_mean[k]) for k in range(min(4, H)))
+    net0 = float(p_dis_mean[0]) - float(p_ch_mean[0])
     act0 = AssetAction(
-        p_ch_wh=float(p_ch_mean[0]),
-        p_dis_wh=float(p_dis_mean[0]),
+        p_ch_wh=max(0.0, -net0),
+        p_dis_wh=max(0.0, net0),
         p_bid_bm=float(p_bid_mean[0]),
         p_off_bm=float(p_off_mean[0]),
         r_dcl=float(max(0.0, x[off_eac + 0 * B + b0])) if enable_eac else 0.0,
@@ -878,10 +879,12 @@ class TwoStageStochasticCVaRStrategy(BaseStrategy):
         if idx == 0:
             return self._plan_cache["action0"]
 
-        # Safe re-clamping if reopt_every_steps > 1 (preserves cached BM means too!)
+        # Safe re-clamping if reopt_every_steps > 1:
+        # Net scenario-weighted wholesale means so charge & discharge remain strictly mutually exclusive.
         e_after_self = max(self.cfg.e_min_mwh, self.cfg.eta_self * float(state["e_mwh"]))
-        p_ch_wh = float(max(0.0, self._plan_cache["p_ch_mean"][idx]))
-        p_dis_wh = float(max(0.0, self._plan_cache["p_dis_mean"][idx]))
+        net_wh = float(self._plan_cache["p_dis_mean"][idx]) - float(self._plan_cache["p_ch_mean"][idx])
+        p_ch_wh = max(0.0, -net_wh)
+        p_dis_wh = max(0.0, net_wh)
         p_bid_bm = float(max(0.0, self._plan_cache["p_bid_mean"][idx]))
         p_off_bm = float(max(0.0, self._plan_cache["p_off_mean"][idx]))
 
