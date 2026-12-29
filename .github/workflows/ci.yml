@@ -26,8 +26,5 @@ jobs:
       - name: Validate YAML configs
         run: python config.py --validate
 
-      - name: Run built-in physics & causality invariants
-        run: python -c "from gb_flex_sim import run_invariant_tests; assert run_invariant_tests()"
-
-      - name: Run extended pytest suite
-        run: pytest -v test_gb_flex_sim.py
+      - name: Run full pytest suite (core invariants + Stage 2 open data tests)
+        run: pytest -v
