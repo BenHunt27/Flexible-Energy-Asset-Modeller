@@ -12,6 +12,7 @@ if str(_REPO_ROOT) not in sys.path:
 from stage2_data_pipeline import (
     test_dst_46_and_50_sp_lake_alignment,
     test_elexon_and_carbon_mock_client_parsing,
+    test_historical_causal_view_level_anchored_smoothness,
     test_historical_causal_view_zero_lookahead_scramble,
     test_historical_env_end_to_end_bess_backtest,
     test_neso_live_eac_ckan_mock_and_expansion,

@@ -1246,9 +1246,13 @@ class HistoricalCausalView(CausalMarketView):
       2. NEVER reads realized `niv_is_short[tau:]` (even current-SP NIV is unknown at Gate Closure).
       3. If `scenario.causal_forecasts` (or `forecast_matrices`) provides pre-computed
          causal ML / cleared D-1 vintages (published `<= tau`), serves those exact arrays.
-      4. Otherwise computes a clean diurnal same-SP persistence baseline strictly from
-         indices `<= tau`, plus a Beta-smoothed trailing empirical `p_short_bm` strictly
-         from indices `< tau` (overridden to `0.0` behind forecast constraints).
+      4. Otherwise computes strictly causal **Level-Anchored Diurnal Persistence**
+         for continuous prices and carbon intensity:
+             P_hat(tau + k | tau) = P(src_k) + phi^k * (P(tau) - P(max(0, tau - 48)))
+         eliminating artificial `k = 0 -> k = 1` weather-regime cliffs while preserving
+         yesterday's diurnal shape, current-EFA-block EAC continuity, short-term (3h)
+         boundary constraint persistence, and Beta-smoothed trailing `p_short_bm`
+         strictly from indices `< tau`.
     """
 
     def __init__(
@@ -1258,10 +1262,14 @@ class HistoricalCausalView(CausalMarketView):
         oracle: bool = False,
         forecast_matrices: Optional[Dict[str, np.ndarray]] = None,
         niv_lookback_steps: int = 336,  # 7-day trailing NIV empirical window
+        level_decay_phi: float = 0.92,  # ~4.2h half-life for regime level anchoring
+        constraint_persist_steps: int = 6,  # 3h causal persistence for active constraints
     ):
         super().__init__(scenario, tau=tau, oracle=oracle)
         self._fc_mats = forecast_matrices if forecast_matrices is not None else scenario.causal_forecasts
         self._niv_lookback = int(niv_lookback_steps)
+        self._level_decay_phi = float(np.clip(level_decay_phi, 0.0, 0.999))
+        self._con_persist_steps = max(1, int(constraint_persist_steps))
 
     def _diurnal_causal_indices(self, horizon: int) -> np.ndarray:
         """
@@ -1283,23 +1291,75 @@ class HistoricalCausalView(CausalMarketView):
         h = t1 - t0
         sc = self._scenario
         src_idx = self._diurnal_causal_indices(h)
+        leads = np.arange(h, dtype=np.float64)
+        decay = np.power(self._level_decay_phi, leads)
+        anchor_idx = max(0, t0 - 48)
+        efa_win = sc.efa_block_id[t0:t1].copy()
+        same_efa_mask = efa_win == efa_win[0]
+
+        def _from_external_matrix(key: str, dtype: Any = np.float64) -> Optional[np.ndarray]:
+            if key not in self._fc_mats:
+                return None
+            mat = self._fc_mats[key]
+            max_h = mat.shape[1]
+            if h <= max_h:
+                return mat[t0, :h].astype(dtype, copy=True)
+            pad = np.repeat(mat[t0, -1], h - max_h)
+            return np.concatenate([mat[t0], pad]).astype(dtype, copy=False)
+
+        def _get_level_anchored_series(
+            key: str,
+            clip_lo: Optional[float] = None,
+            clip_hi: Optional[float] = None,
+        ) -> np.ndarray:
+            ext = _from_external_matrix(key, dtype=np.float64)
+            if ext is not None:
+                return ext
+            arr = getattr(sc, key)
+            base = arr[src_idx].astype(np.float64, copy=True)
+            if self._level_decay_phi > 0.0 and h > 1:
+                level_shift = float(arr[t0]) - float(arr[anchor_idx])
+                out = base + decay * level_shift
+                out[0] = float(arr[t0])
+            else:
+                out = base
+            if clip_lo is not None or clip_hi is not None:
+                lo = -np.inf if clip_lo is None else clip_lo
+                hi = np.inf if clip_hi is None else clip_hi
+                out = np.clip(out, lo, hi)
+                out[0] = float(arr[t0])
+            return out
+
+        def _get_eac_series(key: str) -> np.ndarray:
+            ext = _from_external_matrix(key, dtype=np.float64)
+            if ext is not None:
+                return ext
+            arr = getattr(sc, key)
+            out = arr[src_idx].astype(np.float64, copy=True)
+            # Current 4-hour EFA clearing price is already known at tau across the active block
+            out[same_efa_mask] = float(arr[t0])
+            return out
 
         def _get_series(key: str, dtype: Any = np.float64) -> np.ndarray:
-            if key in self._fc_mats:
-                mat = self._fc_mats[key]
-                max_h = mat.shape[1]
-                if h <= max_h:
-                    return mat[t0, :h].astype(dtype, copy=True)
-                pad = np.repeat(mat[t0, -1], h - max_h)
-                return np.concatenate([mat[t0], pad]).astype(dtype, copy=False)
+            ext = _from_external_matrix(key, dtype=dtype)
+            if ext is not None:
+                return ext
             arr = getattr(sc, key)
             return arr[src_idx].astype(dtype, copy=True)
 
-        fc_con = _get_series("boundary_constrained", dtype=bool)
+        # Boundary constraint forecast: persist observed regime across short-term (3h) window
+        ext_con = _from_external_matrix("boundary_constrained", dtype=bool)
+        if ext_con is not None:
+            fc_con = ext_con
+        else:
+            fc_con = sc.boundary_constrained[src_idx].astype(bool, copy=True)
+            n_pers = min(h, self._con_persist_steps)
+            fc_con[:n_pers] = bool(sc.boundary_constrained[t0])
 
         # Strictly causal Short-NIV probability from trailing history strictly `< tau`
-        if "p_short_bm" in self._fc_mats:
-            p_short_arr = _get_series("p_short_bm", dtype=np.float64)
+        ext_pshort = _from_external_matrix("p_short_bm", dtype=np.float64)
+        if ext_pshort is not None:
+            p_short_arr = ext_pshort
         else:
             if sc.niv_is_short is not None and t0 > 0:
                 hist_start = max(0, t0 - self._niv_lookback)
@@ -1311,25 +1371,36 @@ class HistoricalCausalView(CausalMarketView):
             p_short_arr = np.full(h, np.clip(p_emp, 0.10, 0.90), dtype=np.float64)
         p_short_arr = np.where(fc_con, 0.0, p_short_arr)
 
+        da_fc = _get_level_anchored_series("da_price", clip_lo=-180.0, clip_hi=6000.0)
+        id_fc = _get_level_anchored_series("id_price", clip_lo=-180.0, clip_hi=6000.0)
+        sip_fc = _get_level_anchored_series("sip_price", clip_lo=-180.0, clip_hi=6000.0)
+        bm_off_fc = _get_level_anchored_series("bm_offer_price", clip_lo=-180.0, clip_hi=6000.0)
+        bm_bid_fc = _get_level_anchored_series("bm_bid_price", clip_lo=-180.0, clip_hi=6000.0)
+        # Prevent artificial Bid > Offer inversion when decaying extreme regime shifts
+        bm_off_fc = np.maximum(bm_off_fc, bm_bid_fc + 1.0)
+        bm_off_fc[0] = float(sc.bm_offer_price[t0])
+
+        ci_fc = _get_level_anchored_series("grid_ci_g_per_kwh", clip_lo=0.0, clip_hi=600.0)
+
         return {
-            "da_price": _get_series("da_price"),
-            "id_price": _get_series("id_price"),
-            "sip_price": _get_series("sip_price"),
-            "bm_offer_price": _get_series("bm_offer_price"),
-            "bm_bid_price": _get_series("bm_bid_price"),
-            "eac_dcl": _get_series("eac_dcl"),
-            "eac_dch": _get_series("eac_dch"),
-            "eac_dml": _get_series("eac_dml"),
-            "eac_dmh": _get_series("eac_dmh"),
-            "eac_drl": _get_series("eac_drl"),
-            "eac_drh": _get_series("eac_drh"),
-            "eac_qr_pos": _get_series("eac_qr_pos"),
-            "eac_sr_pos": _get_series("eac_sr_pos"),
-            "grid_ci_g_per_kwh": _get_series("grid_ci_g_per_kwh"),
+            "da_price": da_fc,
+            "id_price": id_fc,
+            "sip_price": sip_fc,
+            "bm_offer_price": bm_off_fc,
+            "bm_bid_price": bm_bid_fc,
+            "eac_dcl": _get_eac_series("eac_dcl"),
+            "eac_dch": _get_eac_series("eac_dch"),
+            "eac_dml": _get_eac_series("eac_dml"),
+            "eac_dmh": _get_eac_series("eac_dmh"),
+            "eac_drl": _get_eac_series("eac_drl"),
+            "eac_drh": _get_eac_series("eac_drh"),
+            "eac_qr_pos": _get_eac_series("eac_qr_pos"),
+            "eac_sr_pos": _get_eac_series("eac_sr_pos"),
+            "grid_ci_g_per_kwh": ci_fc,
             "boundary_constrained": fc_con,
             "curtailment_cap_mw": _get_series("curtailment_cap_mw"),
             "p_short_bm": p_short_arr,
-            "efa_block_id": sc.efa_block_id[t0:t1].copy(),
+            "efa_block_id": efa_win,
         }
 
 
@@ -1343,13 +1414,19 @@ class HistoricalGBMarketEnv(GBMarketEnv):
         scenario: MarketScenario,
         realize_bm_skips: bool = True,
         forecast_matrices: Optional[Dict[str, np.ndarray]] = None,
+        level_decay_phi: float = 0.92,
     ):
         super().__init__(asset, location, scenario, realize_bm_skips=realize_bm_skips)
         self._fc_mats = forecast_matrices
+        self._level_decay_phi = float(level_decay_phi)
 
     def get_causal_view(self, oracle: bool = False) -> CausalMarketView:
         return HistoricalCausalView(
-            self.scenario, tau=self.t, oracle=oracle, forecast_matrices=self._fc_mats
+            self.scenario,
+            tau=self.t,
+            oracle=oracle,
+            forecast_matrices=self._fc_mats,
+            level_decay_phi=self._level_decay_phi,
         )
 
 
@@ -1634,6 +1711,7 @@ if str(_REPO_ROOT) not in sys.path:
 from stage2_data_pipeline import (
     test_dst_46_and_50_sp_lake_alignment,
     test_elexon_and_carbon_mock_client_parsing,
+    test_historical_causal_view_level_anchored_smoothness,
     test_historical_causal_view_zero_lookahead_scramble,
     test_historical_env_end_to_end_bess_backtest,
     test_neso_live_eac_ckan_mock_and_expansion,
@@ -1984,6 +2062,50 @@ def test_historical_causal_view_zero_lookahead_scramble() -> None:
     assert mpc_a.act(state, v_a) == mpc_b.act(state, v_b), "MPC leaked future historical data!"
 
 
+def test_historical_causal_view_level_anchored_smoothness() -> None:
+    """
+    Verify Level-Anchored Diurnal Persistence eliminates the artificial k=0 -> k=1
+    price/CI cliff when today's weather regime shifts sharply vs. yesterday, while
+    smoothly decaying back toward yesterday's diurnal curve over 24 hours.
+    """
+    builder = GBDataLakeBuilder()
+    start_d = dt.date(2026, 10, 1)
+    cal = build_gb_settlement_calendar(start_d, n_days=3)
+    T = len(cal["timestamp_utc"])
+    sip_recs, mid_recs, ci_recs = [], [], []
+    for i in range(T):
+        # Day 0: windy (-£40/MWh, 25 g/kWh); Day 1+: calm Dunkelflaute (£450/MWh, 220 g/kWh)
+        is_day0 = i < 48
+        p_val = -40.0 if is_day0 else 450.0
+        ci_val = 25.0 if is_day0 else 220.0
+        sip_recs.append({
+            "settlement_date": cal["settlement_date"][i],
+            "settlement_period": int(cal["settlement_period"][i]),
+            "sip_price": p_val,
+            "net_imbalance_volume": -100.0 if is_day0 else 250.0,
+        })
+        mid_recs.append({
+            "settlement_date": cal["settlement_date"][i],
+            "settlement_period": int(cal["settlement_period"][i]),
+            "id_price": p_val,
+        })
+        ci_recs.append({"timestamp_utc": cal["timestamp_utc"][i], "grid_ci_g_per_kwh": ci_val})
+
+    sc, _ = builder.build_scenario_from_records(start_d, 3, sip_recs, mid_recs, ci_recs, seed=9)
+    tau = 48  # First SP of Day 1: today=£450, yesterday=-£40
+    view = HistoricalCausalView(sc, tau=tau, oracle=False, level_decay_phi=0.92)
+    fc = view.get_forecast_window(48)
+
+    # Exact observation at k=0, smooth continuity at k=1 (no £490 cliff!), monotonic decay
+    assert abs(fc["da_price"][0] - 450.0) < 1e-9
+    expected_k1 = -40.0 + 0.92 * (450.0 - (-40.0))  # £410.80/MWh
+    assert abs(fc["da_price"][1] - expected_k1) < 1e-6
+    assert fc["da_price"][1] > 400.0
+    assert fc["da_price"][24] < fc["da_price"][6] < fc["da_price"][1]
+    assert abs(fc["grid_ci_g_per_kwh"][0] - 220.0) < 1e-9
+    assert fc["grid_ci_g_per_kwh"][1] > 195.0
+
+
 def test_neso_local_csv_parsers_and_parquet_roundtrip() -> None:
     """
     Verify local NESO DA, long-format EAC, OTF boundary constraint, and Stage 5
@@ -2161,15 +2283,16 @@ def test_historical_env_end_to_end_bess_backtest() -> None:
 
 
 def run_all_stage2_tests() -> None:
-    """Execute all 7 offline Stage 2 verification checks."""
+    """Execute all 8 offline Stage 2 verification checks."""
     checks: List[Tuple[str, Callable[[], None]]] = [
         ("1. Statutory 1s Frequency Droop Integration (DC/DM/DR + 50-SP DST)", test_statutory_1s_frequency_droop_integration),
         ("2. Elexon (SIP/NIV/MID/BOALF+BOD) & Carbon Intensity Mock Parsing", test_elexon_and_carbon_mock_client_parsing),
         ("3. Exact DST 46-SP (Mar) & 50-SP (Oct) Lake Alignment", test_dst_46_and_50_sp_lake_alignment),
         ("4. HistoricalCausalView Zero-Lookahead Scramble Invariant", test_historical_causal_view_zero_lookahead_scramble),
-        ("5. NESO DA/EAC/OTF/Skip-Rate CSV Parsers & Parquet Roundtrip", test_neso_local_csv_parsers_and_parquet_roundtrip),
-        ("6. NESO Live EAC CKAN SQL Parsing (PQR/PSR) & 4h EFA Expansion", test_neso_live_eac_ckan_mock_and_expansion),
-        ("7. End-to-End HistoricalGBMarketEnv BESS Backtest (0 Viol/0 Imb)", test_historical_env_end_to_end_bess_backtest),
+        ("5. HistoricalCausalView Level-Anchored Diurnal Smoothness", test_historical_causal_view_level_anchored_smoothness),
+        ("6. NESO DA/EAC/OTF/Skip-Rate CSV Parsers & Parquet Roundtrip", test_neso_local_csv_parsers_and_parquet_roundtrip),
+        ("7. NESO Live EAC CKAN SQL Parsing (PQR/PSR) & 4h EFA Expansion", test_neso_live_eac_ckan_mock_and_expansion),
+        ("8. End-to-End HistoricalGBMarketEnv BESS Backtest (0 Viol/0 Imb)", test_historical_env_end_to_end_bess_backtest),
     ]
     print("=" * 84)
     print("RUNNING STAGE 2 OPEN DATA LAKE & HISTORICAL BACKTEST TESTS (OFFLINE-SAFE)")

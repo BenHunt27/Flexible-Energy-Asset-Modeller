@@ -1095,8 +1095,9 @@ class LiIonBESS(BaseAsset):
         crev_lo = self.required_crev_low_mwh(eac_action)
         crev_hi = self.required_crev_high_mwh(eac_action)
 
-        avail_offer_int = max(0.0, self.e_mwh - self.cfg.e_min_mwh - crev_lo - pn_protect_export_mwh)
-        avail_bid_int = max(0.0, self.cfg.e_high_mwh - self.e_mwh - crev_hi - pn_protect_import_mwh)
+        e_after_self = max(self.cfg.e_min_mwh, self.cfg.eta_self * self.e_mwh)
+        avail_offer_int = max(0.0, e_after_self - self.cfg.e_min_mwh - crev_lo - pn_protect_export_mwh)
+        avail_bid_int = max(0.0, self.cfg.e_high_mwh - e_after_self - crev_hi - pn_protect_import_mwh)
 
         mdo_mwh = avail_offer_int * self.cfg.eta_d
         mdb_mwh = -(avail_bid_int / self.cfg.eta_c)
@@ -1409,8 +1410,9 @@ class H2MnFlowBattery(BaseAsset):
                 cum_e += (-pn * self.dt_hours) * self.cfg.eta_c
             pn_exp = max(pn_exp, -cum_e)
             pn_imp = max(pn_imp, cum_e)
-        mdo = max(0.0, self.e_mwh - self.cfg.e_min_mwh - pn_exp) * self.cfg.eta_d
-        mdb = -max(0.0, self.cfg.e_high_mwh - self.e_mwh - pn_imp) / self.cfg.eta_c
+        e_after_self = max(self.cfg.e_min_mwh, self.cfg.eta_self * self.e_mwh)
+        mdo = max(0.0, e_after_self - self.cfg.e_min_mwh - pn_exp) * self.cfg.eta_d
+        mdb = -max(0.0, self.cfg.e_high_mwh - e_after_self - pn_imp) / self.cfg.eta_c
         return mdo, mdb
 
     def step_physics(
@@ -1600,16 +1602,23 @@ class GBMarketEnv:
             fpn_mw, eac, forward_pn_mw=action.forward_pn_mw or None
         )
 
-        bm_bid_sub = min(max(0.0, action.p_bid_bm), sc.curtailment_cap_mw[t], abs(mdb_mwh) / dt_h)
-        bm_off_sub = min(max(0.0, action.p_off_bm), mdo_mwh / dt_h)
+        # Enforce physical GC0166 MEL/MIL inverter headroom bounds on BM acceptance
+        if isinstance(self.asset, (LiIonBESS, H2MnFlowBattery)):
+            mel_headroom_mw = max(0.0, self.asset.cfg.p_max_mw - fpn_mw)
+            mil_headroom_mw = max(0.0, self.asset.cfg.p_max_mw + fpn_mw)
+        else:
+            mel_headroom_mw = float("inf")
+            mil_headroom_mw = float("inf")
 
-        # Option B+: Strictly one-sided locational realized BM direction per SP.
-        # Behind an active export constraint (B4/B6/EC5): Bid-only regardless of national NIV.
-        # Unconstrained: follows realized national NIV sign (Short -> Offers, Long -> Bids).
-        loc_constrained = bool(sc.boundary_constrained[t]) and (self.location.active_boundary != BoundaryZone.NONE)
-        if loc_constrained:
-            offer_side_open = False
+        bm_bid_sub = min(max(0.0, action.p_bid_bm), sc.curtailment_cap_mw[t], abs(mdb_mwh) / dt_h, mil_headroom_mw)
+        bm_off_sub = min(max(0.0, action.p_off_bm), mdo_mwh / dt_h, mel_headroom_mw)
+
+        # Option B+: Strictly one-sided locational BM direction per Settlement Period.
+        # Behind an active export constraint (B4/B6/EC5) -> Bid-only; otherwise -> realized NIV sign.
+        constrained_now = bool(sc.boundary_constrained[t]) and (self.location.active_boundary != BoundaryZone.NONE)
+        if constrained_now:
             bid_side_open = True
+            offer_side_open = False
         elif sc.niv_is_short is not None:
             offer_side_open = bool(sc.niv_is_short[t])
             bid_side_open = not offer_side_open
@@ -2820,9 +2829,9 @@ class SoCAwareHeuristicStrategy(BaseStrategy):
         crev_lo = ((1.0 + self.cfg.crev_buffer_gamma) / self.cfg.eta_d) * (0.25 * r_eac)
         crev_hi = (1.0 + self.cfg.crev_buffer_gamma) * self.cfg.eta_c * (0.25 * r_eac)
 
-        e_cur = state["e_mwh"]
-        max_dis = max(0.0, (e_cur - self.cfg.e_min_mwh - crev_lo) * self.cfg.eta_d / 0.5)
-        max_ch = max(0.0, (self.cfg.e_high_mwh - crev_hi - e_cur) / (self.cfg.eta_c * 0.5))
+        e_after_self = max(self.cfg.e_min_mwh, self.cfg.eta_self * state["e_mwh"])
+        max_dis = max(0.0, (e_after_self - self.cfg.e_min_mwh - crev_lo) * self.cfg.eta_d / 0.5)
+        max_ch = max(0.0, (self.cfg.e_high_mwh - crev_hi - e_after_self) / (self.cfg.eta_c * 0.5))
 
         p_ch, p_dis = 0.0, 0.0
         if p_now <= p25 or p_now < 0.0:
@@ -2945,8 +2954,8 @@ class RollingMPCBESSStrategy(BaseStrategy):
         idx = self._plan_age
         self._plan_age += 1
         base = self._active_efa_eac if self._active_efa_eac is not None else self._plan_cache["action0"]
-        # Re-clamp cached wholesale/BM dispatch to actual current SoC and EAC headroom
-        e_cur = state["e_mwh"]
+        # Re-clamp cached wholesale/BM dispatch to post-self-discharge SoC and EAC headroom
+        e_after_self = max(self.cfg.e_min_mwh, self.cfg.eta_self * state["e_mwh"])
         p_ch_wh = float(max(0.0, self._plan_cache["p_ch_wh"][idx]))
         p_dis_wh = float(max(0.0, self._plan_cache["p_dis_wh"][idx]))
         p_bid_bm = float(max(0.0, self._plan_cache["p_bid_bm"][idx]))
@@ -2956,11 +2965,11 @@ class RollingMPCBESSStrategy(BaseStrategy):
         r_high = base.r_dch + base.r_dmh + base.r_drh
         max_dis = min(
             max(0.0, self.cfg.p_max_mw - r_low),
-            max(0.0, (e_cur - self.cfg.e_min_mwh) * self.cfg.eta_d / 0.5),
+            max(0.0, (e_after_self - self.cfg.e_min_mwh) * self.cfg.eta_d / 0.5),
         )
         max_ch = min(
             max(0.0, self.cfg.p_max_mw - r_high),
-            max(0.0, (self.cfg.e_high_mwh - e_cur) / (self.cfg.eta_c * 0.5)),
+            max(0.0, (self.cfg.e_high_mwh - e_after_self) / (self.cfg.eta_c * 0.5)),
         )
         p_dis_wh = min(p_dis_wh, max_dis)
         p_ch_wh = min(p_ch_wh, max_ch)
@@ -3116,14 +3125,14 @@ class H2MnFlowMPCStrategy(BaseStrategy):
 
         idx = self._plan_age
         self._plan_age += 1
-        e_cur = state["e_mwh"]
+        e_after_self = max(self.cfg.e_min_mwh, self.cfg.eta_self * state["e_mwh"])
         p_ch_wh = float(max(0.0, self._plan_cache["p_ch_wh"][idx]))
         p_dis_wh = float(max(0.0, self._plan_cache["p_dis_wh"][idx]))
         p_bid_bm = float(max(0.0, self._plan_cache["p_bid_bm"][idx]))
         p_off_bm = float(max(0.0, self._plan_cache["p_off_bm"][idx]))
 
-        max_dis = min(self.cfg.p_max_mw, max(0.0, (e_cur - self.cfg.e_min_mwh) * self.cfg.eta_d / 0.5))
-        max_ch = min(self.cfg.p_max_mw, max(0.0, (self.cfg.e_high_mwh - e_cur) / (self.cfg.eta_c * 0.5)))
+        max_dis = min(self.cfg.p_max_mw, max(0.0, (e_after_self - self.cfg.e_min_mwh) * self.cfg.eta_d / 0.5))
+        max_ch = min(self.cfg.p_max_mw, max(0.0, (self.cfg.e_high_mwh - e_after_self) / (self.cfg.eta_c * 0.5)))
         p_dis_wh = min(p_dis_wh, max_dis)
         p_ch_wh = min(p_ch_wh, max_ch)
 
