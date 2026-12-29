@@ -77,3 +77,13 @@ __all__ = [
     "run_historical_crn_episode",
     "run_invariant_tests",
 ]
+
+from gbflex.forecasting.bm_acceptance import BMAcceptanceClassifier
+from gbflex.forecasting.lear_baseline import LEARPriceForecaster
+from gbflex.forecasting.lightgbm_forecaster import CausalForecasterConfig, CausalGBForecaster
+from gbflex.forecasting.scenarios import CorrelatedScenarioEngine
+from gbflex.forecasting.windfor_vintages import CausalVintageTable, slice_market_scenario
+__all__ = list(__all__) + [
+    'BMAcceptanceClassifier', 'CausalForecasterConfig', 'CausalGBForecaster',
+    'CausalVintageTable', 'CorrelatedScenarioEngine', 'LEARPriceForecaster', 'slice_market_scenario',
+]
