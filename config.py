@@ -518,28 +518,35 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gb-flex-sim"
-version = "0.1.0"
-description = "Great Britain Grid-Scale Flexibility Simulator (Layer 2 Online Causal Engine)"
+version = "0.2.0"
+description = "Great Britain Grid-Scale Flexibility Simulator (Layer 2 Online Causal Engine & Open Data Lake)"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
 dependencies = [
     "numpy>=1.26",
     "scipy>=1.13",
     "pydantic>=2.7",
     "pyyaml>=6.0",
     "requests>=2.31",
-    "polars>=1.0",
-    "duckdb>=1.0",
+    "pandas>=2.2",
     "pyarrow>=16.0",
-    "lightgbm>=4.3",
-    "scikit-learn>=1.5",
-    "plotly>=5.22",
-    "streamlit>=1.36",
+    "duckdb>=1.0",
     "pytest>=8.0",
 ]
 
 [project.optional-dependencies]
+forecasting = [
+    "lightgbm>=4.3",
+    "scikit-learn>=1.5",
+    "polars>=1.0",
+    "statsforecast>=1.7",
+    "mlforecast>=0.13",
+]
+dashboard = [
+    "plotly>=5.22",
+    "streamlit>=1.36",
+]
 # Note: On Ryzen 7 5825U (no NVIDIA GPU), install CPU-only PyTorch FIRST:
 # pip install torch --index-url https://download.pytorch.org/whl/cpu
 rl = [
@@ -551,10 +558,6 @@ rl = [
 solvers = [
     "highspy>=1.10",
     "linopy>=0.5",
-]
-forecasting = [
-    "statsforecast>=1.7",
-    "mlforecast>=0.13",
 ]
 tsfm = [
     "chronos-forecasting>=2.3.2",
@@ -648,11 +651,8 @@ jobs:
       - name: Validate YAML configs
         run: python config.py --validate
 
-      - name: Run built-in physics & causality invariants
-        run: python -c "from gb_flex_sim import run_invariant_tests; assert run_invariant_tests()"
-
-      - name: Run extended pytest suite
-        run: pytest -v test_gb_flex_sim.py
+      - name: Run full pytest suite (core invariants + Stage 2 open data tests)
+        run: pytest -v
 """,
 }
 
