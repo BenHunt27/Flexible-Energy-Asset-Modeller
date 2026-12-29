@@ -1,0 +1,14 @@
+# East Anglia — Behind EC5 Voltage/Thermal Corridor (3.3 GW pre-reinforcement cap)
+name: "East Anglia (EC5)"
+tnuos_gen_zone: 20
+tnuos_dem_zone: 9
+connection_voltage: "transmission"
+active_boundary: "EC5"
+sbc_regime: "baseline"
+bics_eii_exempt: true
+p462_active: false
+wider_gen_tnuos_gbp_per_mw_yr: -2200.0  # Negative = annual Generation TNUoS credit
+duos_import_gbp_per_mwh: 0.0
+base_bm_skip_rate: 0.47
+curtailment_prob: 0.18
+curtailment_max_mw: 250.0

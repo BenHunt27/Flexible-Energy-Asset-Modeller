@@ -1,0 +1,14 @@
+# South Wales (Zone 21) — Unconstrained, NESO 2026/27 Table 27 Storage Credit
+name: "South Wales (Zone 21)"
+tnuos_gen_zone: 21
+tnuos_dem_zone: 11
+connection_voltage: "transmission"
+active_boundary: "NONE"
+sbc_regime: "baseline"
+bics_eii_exempt: true
+p462_active: false
+wider_gen_tnuos_gbp_per_mw_yr: -613.0   # 2026/27 Table 27 (8.05% generic storage ALF)
+duos_import_gbp_per_mwh: 0.0
+base_bm_skip_rate: 0.47
+curtailment_prob: 0.0
+curtailment_max_mw: 500.0

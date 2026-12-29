@@ -1,0 +1,41 @@
+# Python virtual environments
+venv/
+.venv/
+env/
+
+# Python build & cache artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE & OS clutter
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Layer 1 & Layer 2 local market data lakes (regenerable / large)
+data/lake/
+data/raw/
+*.parquet
+*.duckdb
+*.duckdb.wal
+*.nc
+*.h5
+*.csv
+
+# Simulation & Monte Carlo outputs
+results/
+outputs/
+*.log
+
+# Private commercial configs & secrets (never commit!)
+configs/private/
+.env
+*.pem
+*.key

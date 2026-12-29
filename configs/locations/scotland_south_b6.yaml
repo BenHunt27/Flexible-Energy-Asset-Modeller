@@ -1,0 +1,14 @@
+# South Scotland — Behind B6 (Scotland -> England Border) Export Constraint
+name: "South Scotland (B6)"
+tnuos_gen_zone: 11
+tnuos_dem_zone: 2
+connection_voltage: "transmission"
+active_boundary: "B6"
+sbc_regime: "baseline"
+bics_eii_exempt: true
+p462_active: false
+wider_gen_tnuos_gbp_per_mw_yr: 2100.0
+duos_import_gbp_per_mwh: 0.0
+base_bm_skip_rate: 0.47
+curtailment_prob: 0.34
+curtailment_max_mw: 500.0

@@ -1,0 +1,33 @@
+name: Simulator Invariants & Unit Tests
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install core dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy scipy pydantic pyyaml pytest
+
+      - name: Validate YAML configs
+        run: python config.py --validate
+
+      - name: Run built-in physics & causality invariants
+        run: python -c "from gb_flex_sim import run_invariant_tests; assert run_invariant_tests()"
+
+      - name: Run extended pytest suite
+        run: pytest -v test_gb_flex_sim.py

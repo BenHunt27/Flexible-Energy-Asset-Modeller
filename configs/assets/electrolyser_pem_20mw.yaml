@@ -1,0 +1,25 @@
+# 20 MW Grid-Connected PEM Electrolyser (3-Mode OFF / HOT_STANDBY / ON)
+# Calibrated to 2026 BNEF/John Cockerill SEC (~50.4 kWh/kg @ 40%, ~54.4 @ 100%),
+# UK LCHS v4 (<=20 gCO2e/MJ LHV -> <=43.6 g/kWh), and HAR1 £8.03/kg LCHA strike
+asset_type: "electrolyser"
+name: "electrolyser_pem_20mw"
+technology: "PEM"
+p_max_mw: 20.0
+p_min_frac: 0.15                # 15% gas-crossover safety turn-down floor (3.0 MW)
+p_standby_frac: 0.015           # 1.5% hot-standby load (0.3 MW, 0 H2, fast restart)
+cold_start_cost_gbp: 350.0      # Thermal / catalyst penalty for OFF -> ON start
+seg_widths_frac: [0.25, 0.30, 0.30]          # Sums with p_min_frac to 1.00
+h2_yield_at_pmin_kg_per_mwh: 19.20
+seg_marginal_yields_kg_per_mwh: [20.20, 18.40, 16.50]  # Strictly concave
+compression_kwh_per_kg: 1.4     # 30-50 bar PEM stack -> 350+ bar storage
+h2_tank_max_kg: 12000.0
+h2_tank_init_kg: 3000.0
+h2_offtake_target_kg_per_sp: 110.0
+lcha_strike_gbp_per_kg: 8.03    # HAR1 weighted-average LCHA strike (LHV)
+water_consumables_gbp_per_kg: 0.04
+stack_wear_gbp_per_mwh: 4.50    # Provision for ~60,000 h PEM stack life
+lchs_ci_limit_g_per_kwh: 43.6   # UK LCHS v4 30-min carbon intensity ceiling
+enforce_lchs_v4: true
+gross_levy_gbp_per_mwh: 61.0    # ~€71.55/MWh gross UK TSO final-demand charges
+exempt_levy_gbp_per_mwh: 3.20   # ~€3.62/MWh net with 90% EII NCC + BICS relief
+can_provide_eac_turndown: true

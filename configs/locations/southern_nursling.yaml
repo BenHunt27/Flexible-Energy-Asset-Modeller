@@ -1,0 +1,14 @@
+# Southern England (Nursling, Zone 26) — Unconstrained, Maximum TNUoS Credit
+name: "Southern England (Nursling)"
+tnuos_gen_zone: 26
+tnuos_dem_zone: 14
+connection_voltage: "transmission"
+active_boundary: "NONE"
+sbc_regime: "baseline"
+bics_eii_exempt: true
+p462_active: false
+wider_gen_tnuos_gbp_per_mw_yr: -7880.0  # Best-zone 2026/27 TNUoS credit (+£788k/100MW)
+duos_import_gbp_per_mwh: 0.0
+base_bm_skip_rate: 0.47
+curtailment_prob: 0.0
+curtailment_max_mw: 500.0

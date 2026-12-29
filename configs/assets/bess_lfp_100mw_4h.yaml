@@ -1,0 +1,23 @@
+# 100 MW / 400 MWh (4-Hour) Transmission-Scale LFP Battery Energy Storage System
+# Mandatory Large Power Station & BMU everywhere in GB (>=100 MW NGET)
+asset_type: "bess"
+name: "bess_lfp_100mw_4h"
+p_max_mw: 100.0
+e_max_mwh: 400.0
+eta_c: 0.92
+eta_d: 0.92
+eta_self: 0.99995
+p_aux_mw: 0.50                  # ~0.5% of P_max HVAC / PCS standby load
+soc_min_frac: 0.05
+soc_max_frac: 0.95
+soc_init_frac: 0.50
+chemistry: "LFP"
+xu_f: 0.000276407               # 5,000 full cycles at 80% DoD to 80% SoH EoL
+xu_beta: 1.45
+replacement_cost_gbp_per_mwh: 130000.0
+n_xu_segments: 5
+calendar_fade_pct_per_yr: 1.2
+crev_buffer_gamma: 0.20
+dfr_unit_cap_mw: 100.0
+capex_power_gbp_per_kw: 220.0
+capex_energy_gbp_per_kwh: 140.0

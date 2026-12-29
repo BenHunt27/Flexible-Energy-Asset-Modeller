@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gb-flex-sim"
+version = "0.1.0"
+description = "Great Britain Grid-Scale Flexibility Simulator (Layer 2 Online Causal Engine)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "requests>=2.31",
+    "polars>=1.0",
+    "duckdb>=1.0",
+    "pyarrow>=16.0",
+    "lightgbm>=4.3",
+    "scikit-learn>=1.5",
+    "plotly>=5.22",
+    "streamlit>=1.36",
+    "pytest>=8.0",
+]
+
+[project.optional-dependencies]
+# Note: On Ryzen 7 5825U (no NVIDIA GPU), install CPU-only PyTorch FIRST:
+# pip install torch --index-url https://download.pytorch.org/whl/cpu
+rl = [
+    "gymnasium>=1.2",
+    "stable-baselines3>=2.9.2",
+    "sb3-contrib>=2.9",
+    "numba>=0.62.0",
+]
+solvers = [
+    "highspy>=1.10",
+    "linopy>=0.5",
+]
+forecasting = [
+    "statsforecast>=1.7",
+    "mlforecast>=0.13",
+]
+tsfm = [
+    "chronos-forecasting>=2.3.2",
+]
+dfl = [
+    "pyepo",
+    "pyomo>=6.7",
+]
+ac = [
+    "grid2op>=1.10",
+    "lightsim2grid>=1.1.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "."]
+python_files = ["test_*.py"]
+addopts = "-v"

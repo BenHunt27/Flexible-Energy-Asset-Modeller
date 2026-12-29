@@ -1,0 +1,15 @@
+# North Scotland — Behind B4 (SSEN -> SPT) Export Constraint
+# High wind curtailment (42%), highest Generation TNUoS cost (+£6,750/MW/yr)
+name: "North Scotland (B4)"
+tnuos_gen_zone: 2               # Zones 1-14 pay charges; 15-27 receive credits
+tnuos_dem_zone: 1
+connection_voltage: "transmission"
+active_boundary: "B4"
+sbc_regime: "3AA"               # baseline | 3A | 3AA | 3AA_max
+bics_eii_exempt: true           # Dominant lever for grid-connected electrolysers
+p462_active: false              # True compresses negative CfD/RO BM bid floors
+wider_gen_tnuos_gbp_per_mw_yr: 6750.0
+duos_import_gbp_per_mwh: 0.0
+base_bm_skip_rate: 0.47         # Late-2026 empirical GB battery skip rate
+curtailment_prob: 0.42
+curtailment_max_mw: 400.0
