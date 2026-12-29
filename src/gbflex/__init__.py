@@ -118,3 +118,16 @@ __all__ = list(__all__) + [
     'SafeRLPolicyStrategy', 'TwoStageStochasticCVaRStrategy',
     'solve_bess_bellman_terminal_milp', 'solve_bess_two_stage_cvar_milp', 'train_safe_rl_bess',
 ]
+
+from gbflex.dashboard.data_loader import (
+    PolicyToggleConfig, apply_policy_toggles, discover_mc_runs,
+    discover_yaml_configs, load_mc_run_for_dashboard,
+)
+from gbflex.dashboard.what_if import (
+    WhatIfRequest, WhatIfResult, compare_policy_what_if, run_interactive_what_if,
+)
+__all__ = list(__all__) + [
+    'PolicyToggleConfig', 'WhatIfRequest', 'WhatIfResult', 'apply_policy_toggles',
+    'compare_policy_what_if', 'discover_mc_runs', 'discover_yaml_configs',
+    'load_mc_run_for_dashboard', 'run_interactive_what_if',
+]

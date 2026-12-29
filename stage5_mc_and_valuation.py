@@ -271,6 +271,7 @@ class BESSFinancialConfig:
     eet_triad_tariff_gbp_per_mw_yr: float = 12_000.0  # Applies ONLY to distribution-connected BESS
     eet_capture_factor: Optional[float] = None        # Auto-computed from duration if None
     fixed_om_gbp_per_mw_yr: float = 12_000.0          # O&M + insurance + site lease
+    rtm_optimizer_fee_pct: float = 0.0                # Route-to-market optimizer fee (% of positive merchant net)
     project_life_years: int = 15
     wacc_real: float = 0.08                           # 8% real merchant/hybrid BESS hurdle
     include_augmentation: bool = True                 # Add cell augmentation if fade reaches 20% EoL
@@ -302,7 +303,9 @@ def evaluate_bess_financials(
     else:
         eet_rev_mw_yr = 0.0
 
-    ebitda_mw_yr = merch + cm_rev_mw_yr + eet_rev_mw_yr - fc.fixed_om_gbp_per_mw_yr
+    rtm_fee_frac = float(np.clip(fc.rtm_optimizer_fee_pct, 0.0, 50.0)) / 100.0
+    rtm_fee_mw_yr = np.maximum(0.0, merch) * rtm_fee_frac
+    ebitda_mw_yr = merch - rtm_fee_mw_yr + cm_rev_mw_yr + eet_rev_mw_yr - fc.fixed_om_gbp_per_mw_yr
 
     # CAPEX per MW: Power (£/kW * 1000) + Energy (£/kWh * 1000 * duration_h)
     capex_per_mw = (
@@ -343,6 +346,8 @@ def evaluate_bess_financials(
         "cm_rev_gbp_per_mw_yr": cm_rev_mw_yr,
         "eet_triad_rev_gbp_per_mw_yr": eet_rev_mw_yr,
         "fixed_om_gbp_per_mw_yr": fc.fixed_om_gbp_per_mw_yr,
+        "rtm_optimizer_fee_pct": float(fc.rtm_optimizer_fee_pct),
+        "rtm_fee_gbp_per_mw_yr_p50": float(np.median(rtm_fee_mw_yr)) if len(rtm_fee_mw_yr) > 0 else 0.0,
         "augmentation_year": aug_year,
         "augmentation_cost_gbp_per_mw": aug_cost_per_mw,
         "ebitda_gbp_per_mw_yr_stats": ebitda_stats,
