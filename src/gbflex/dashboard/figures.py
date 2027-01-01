@@ -20,6 +20,7 @@ from stage7_dashboard import (
     build_panel4_h2mn_ldes_payoff_figure,
     build_panel4_policy_delta_figure,
     build_panel5_degradation_and_latency_figure,
+    build_sample_window_warning,
     build_scorecard_csv,
     build_shareable_html_report,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "build_panel4_h2mn_ldes_payoff_figure",
     "build_panel4_policy_delta_figure",
     "build_panel5_degradation_and_latency_figure",
+    "build_sample_window_warning",
     "build_scorecard_csv",
     "build_shareable_html_report",
 ]

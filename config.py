@@ -175,7 +175,9 @@ if HAS_PYDANTIC:
         h2_tank_max_kg: float = Field(default=12_000.0, gt=0.0)
         h2_tank_init_kg: float = Field(default=3_000.0, ge=0.0)
         h2_offtake_target_kg_per_sp: float = Field(default=110.0, ge=0.0)
-        lcha_strike_gbp_per_kg: float = Field(default=8.03, ge=0.0)
+        lcha_strike_gbp_per_kg: float = Field(default=9.49, ge=0.0)
+        lcha_strike_basis: Literal["HHV", "LHV"] = "HHV"
+        lcha_price_base_year: int = Field(default=2022, ge=2010, le=2050)
         water_consumables_gbp_per_kg: float = Field(default=0.04, ge=0.0)
         stack_wear_gbp_per_mwh: float = Field(default=4.50, ge=0.0)
         lchs_ci_limit_g_per_kwh: float = Field(default=43.6, gt=0.0)
@@ -375,7 +377,7 @@ capex_energy_gbp_per_kwh: 140.0
     "configs/assets/electrolyser_pem_20mw.yaml": """\
 # 20 MW Grid-Connected PEM Electrolyser (3-Mode OFF / HOT_STANDBY / ON)
 # Calibrated to 2026 BNEF/John Cockerill SEC (~50.4 kWh/kg @ 40%, ~54.4 @ 100%),
-# UK LCHS v4 (<=20 gCO2e/MJ LHV -> <=43.6 g/kWh), and HAR1 £8.03/kg LCHA strike
+# UK LCHS v4 (<=20 gCO2e/MJ LHV -> <=43.6 g/kWh), and HAR1 £9.49/kg HHV LCHA strike (£241/MWh HHV, 2022 £)
 asset_type: "electrolyser"
 name: "electrolyser_pem_20mw"
 technology: "PEM"
@@ -390,7 +392,9 @@ compression_kwh_per_kg: 1.4     # 30-50 bar PEM stack -> 350+ bar storage
 h2_tank_max_kg: 12000.0
 h2_tank_init_kg: 3000.0
 h2_offtake_target_kg_per_sp: 110.0
-lcha_strike_gbp_per_kg: 8.03    # HAR1 weighted-average LCHA strike (LHV)
+lcha_strike_gbp_per_kg: 9.49    # HAR1 weighted-average LCHA strike (£241/MWh HHV, 2022 £ -> £9.49/kg @ 39.39 kWh/kg)
+lcha_strike_basis: "HHV"        # Official LCHA Heads of Terms / LCHS v4 data annex energy basis
+lcha_price_base_year: 2022      # Real CPI indexation base year (DESNZ HAR1 = 2022 £)
 water_consumables_gbp_per_kg: 0.04
 stack_wear_gbp_per_mwh: 4.50    # Provision for ~60,000 h PEM stack life
 lchs_ci_limit_g_per_kwh: 43.6   # UK LCHS v4 30-min carbon intensity ceiling

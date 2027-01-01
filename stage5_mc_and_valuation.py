@@ -262,11 +262,21 @@ def default_triad_eet_capture(duration_h: float) -> float:
     return 0.92
 
 
+# Completed GB Capacity Market T-4 Auction Clearing Prices (£/kW/yr, EMR Delivery Body)
+CM_T4_COHORT_PRICES: Dict[str, float] = {
+    "2026/27": 63.00,
+    "2027/28": 65.00,
+    "2028/29": 60.00,
+    "2029/30": 27.10,  # Cleared March 2026 at £27.10/kW/yr
+}
+
+
 @dataclass(frozen=True)
 class BESSFinancialConfig:
     """GB BESS commercial & project-finance overlay assumptions (real 2026 £)."""
 
-    cm_clearing_price_gbp_per_kw_yr: float = 65.0     # £65/kW/yr = £65,000/MW/yr T-4 CM
+    cm_clearing_price_gbp_per_kw_yr: float = 27.10    # Latest 2029/30 T-4 CM clearing price (£27.10/kW/yr)
+    cm_delivery_cohort: Optional[str] = None          # Optional cohort key in CM_T4_COHORT_PRICES (overrides price)
     cm_derating_factor: Optional[float] = None        # Auto-computed from duration if None
     eet_triad_tariff_gbp_per_mw_yr: float = 12_000.0  # Applies ONLY to distribution-connected BESS
     eet_capture_factor: Optional[float] = None        # Auto-computed from duration if None
@@ -275,6 +285,17 @@ class BESSFinancialConfig:
     project_life_years: int = 15
     wacc_real: float = 0.08                           # 8% real merchant/hybrid BESS hurdle
     include_augmentation: bool = True                 # Add cell augmentation if fade reaches 20% EoL
+
+    def resolved_cm_clearing_price(self) -> float:
+        """Resolve effective T-4 CM clearing price (£/kW/yr) from delivery cohort or explicit price."""
+        if self.cm_delivery_cohort is not None:
+            if self.cm_delivery_cohort not in CM_T4_COHORT_PRICES:
+                raise ValueError(
+                    f"Unknown cm_delivery_cohort={self.cm_delivery_cohort!r}. "
+                    f"Expected one of {sorted(CM_T4_COHORT_PRICES.keys())}."
+                )
+            return float(CM_T4_COHORT_PRICES[self.cm_delivery_cohort])
+        return float(self.cm_clearing_price_gbp_per_kw_yr)
 
 
 def evaluate_bess_financials(
@@ -294,7 +315,8 @@ def evaluate_bess_financials(
     duration_h = bess_cfg.e_max_mwh / max(bess_cfg.p_max_mw, 1e-9)
 
     derating = fc.cm_derating_factor if fc.cm_derating_factor is not None else default_gb_cm_derating(duration_h)
-    cm_rev_mw_yr = derating * fc.cm_clearing_price_gbp_per_kw_yr * 1000.0
+    cm_price_kw = fc.resolved_cm_clearing_price()
+    cm_rev_mw_yr = derating * cm_price_kw * 1000.0
 
     # Strict GB regulatory rule: EET Triad credit applies ONLY to distribution-connected assets
     if location.connection_voltage == "distribution":
@@ -342,6 +364,8 @@ def evaluate_bess_financials(
     return {
         "duration_h": duration_h,
         "capex_gbp_per_mw": capex_per_mw,
+        "cm_clearing_price_gbp_per_kw_yr": cm_price_kw,
+        "cm_delivery_cohort": fc.cm_delivery_cohort,
         "cm_derating_factor": derating,
         "cm_rev_gbp_per_mw_yr": cm_rev_mw_yr,
         "eet_triad_rev_gbp_per_mw_yr": eet_rev_mw_yr,
@@ -875,8 +899,8 @@ def _run_mc_year_task(payload: Dict[str, Any]) -> Tuple[List[EpisodeSummary], Li
             ann_factor = 1.0 / max(years, 1e-9)
             ann_h2 = done_asset.total_h2_prod_kg * ann_factor
             ann_lchs_h2 = done_asset.lchs_compliant_h2_kg * ann_factor
-            # Net electricity + BM + levy expenditure (positive cost in £/yr)
-            ann_pwr_lev = -sum(r.wholesale_gbp + r.bm_gbp + r.levies_gbp for r in recs) * ann_factor
+            # Net electricity + BM + imbalance + levy expenditure (positive cost in £/yr)
+            ann_pwr_lev = -sum(r.wholesale_gbp + r.bm_gbp + r.imbalance_gbp + r.levies_gbp for r in recs) * ann_factor
             ann_wear_st = -sum(r.deg_gbp for r in recs) * ann_factor
             cold_st = int(done_asset.cold_starts)
 
@@ -1168,6 +1192,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from stage5_mc_and_valuation import (
     BESSFinancialConfig,
+    CM_T4_COHORT_PRICES,
     ElectrolyserFinancialConfig,
     LDESFinancialConfig,
     capital_recovery_factor,
@@ -1182,6 +1207,7 @@ from stage5_mc_and_valuation import (
 
 __all__ = [
     "BESSFinancialConfig",
+    "CM_T4_COHORT_PRICES",
     "ElectrolyserFinancialConfig",
     "LDESFinancialConfig",
     "capital_recovery_factor",

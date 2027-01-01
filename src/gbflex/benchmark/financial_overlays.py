@@ -11,6 +11,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from stage5_mc_and_valuation import (
     BESSFinancialConfig,
+    CM_T4_COHORT_PRICES,
     ElectrolyserFinancialConfig,
     LDESFinancialConfig,
     capital_recovery_factor,
@@ -25,6 +26,7 @@ from stage5_mc_and_valuation import (
 
 __all__ = [
     "BESSFinancialConfig",
+    "CM_T4_COHORT_PRICES",
     "ElectrolyserFinancialConfig",
     "LDESFinancialConfig",
     "capital_recovery_factor",

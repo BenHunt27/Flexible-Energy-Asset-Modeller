@@ -29,8 +29,8 @@ Key Components Implemented:
      Bellman SDP, Two-Stage CVaR MPC, Oracle 0%/47% Skip) with strict zero-lookahead
      causality and 0 hard physics violations.
    - Automatically applies Stage 5 financial valuation overlays (BESS CM + Triad
-     EET + 15y Real IRR, Electrolyser LCOH breakdown + HAR1 £8.03/kg LCHA margin,
-     H2-Mn 25y Ofgem LDES Window 2 Cap-and-Floor IRR).
+     EET + 15y Real IRR, Electrolyser LCOH breakdown + HAR1 £9.49/kg HHV LCHA
+     margin, H2-Mn 25y Ofgem LDES Window 2 Cap-and-Floor IRR).
 4. Five Interactive Plotly Panel Builders (`figures.py`):
    - **Panel 1:** Multi-Market Revenue Stack & Strategy Capture Scorecard.
    - **Panel 2:** Synchronized Half-Hourly Dispatch Replay (Prices, Constraints,
@@ -43,13 +43,13 @@ Key Components Implemented:
      Latency vs. Capture Diagnostics.
    - Returns genuine `plotly.graph_objects.Figure` instances when `plotly` is
      installed, and a lightweight compatible `PlotSpec` object in minimal CI.
-5. Interactive Streamlit UI (`app/dashboard.py`) & 10 Offline Pytest Checks.
+5. Interactive Streamlit UI (`app/dashboard.py`) & 13 Offline Pytest Checks.
 
 CLI Usage:
     # 1. Install app/dashboard.py, src/gbflex/dashboard/, and tests/test_stage7_dashboard.py:
     python stage7_dashboard.py --install-modules --test
 
-    # 2. Run the full 74-test pytest suite (64 prior + 10 Stage 7):
+    # 2. Run the full 77-test pytest suite (64 prior + 13 Stage 7):
     pytest -v
 
     # 3. Launch the interactive 5-panel Streamlit dashboard locally:
@@ -150,6 +150,7 @@ from gb_flex_sim import (
 )
 from stage5_mc_and_valuation import (
     BESSFinancialConfig,
+    CM_T4_COHORT_PRICES,
     CRNMonteCarloRunner,
     ElectrolyserFinancialConfig,
     LDESFinancialConfig,
@@ -808,22 +809,26 @@ def _build_bess_what_if_strategy(
             lbl,
             True,
         )
-    if sid == "hybrid_sdp_mpc" and HAS_STAGE6 and HybridBellmanSDPStrategy is not None:
-        lbl = "6. Hybrid Bellman SDP MPC"
-        return (
-            HybridBellmanSDPStrategy(
-                cfg,
-                name=lbl,
-                milp_horizon_steps=16 if fast_mode else 24,
-                sdp_tail_steps=24,
-                alpha_bm_acc=alpha_acc,
-                reopt_every_steps=eff_reopt,
-                soc_drift_reopt_mwh=eff_drift,
-            ),
-            lbl,
-            True,
-        )
-    if sid == "cvar_mpc" and HAS_STAGE6 and TwoStageStochasticCVaRStrategy is not None:
+    if sid in ("hybrid_sdp_mpc", "cvar_mpc"):
+        if not HAS_STAGE6 or HybridBellmanSDPStrategy is None or TwoStageStochasticCVaRStrategy is None:
+            raise RuntimeError(
+                f"Strategy {sid!r} requires Stage 6 (`stage6_advanced_strategies.py`), which is not available."
+            )
+        if sid == "hybrid_sdp_mpc":
+            lbl = "6. Hybrid Bellman SDP MPC"
+            return (
+                HybridBellmanSDPStrategy(
+                    cfg,
+                    name=lbl,
+                    milp_horizon_steps=16 if fast_mode else 24,
+                    sdp_tail_steps=24,
+                    alpha_bm_acc=alpha_acc,
+                    reopt_every_steps=eff_reopt,
+                    soc_drift_reopt_mwh=eff_drift,
+                ),
+                lbl,
+                True,
+            )
         lbl = "5. Two-Stage CVaR MPC"
         return (
             TwoStageStochasticCVaRStrategy(
@@ -946,13 +951,15 @@ def run_interactive_what_if(
             if progress_callback is not None:
                 progress_callback(idx_s, total_s, f"{label}: finished {strat_label} ({idx_s}/{total_s})")
 
-        # If Oracle was not explicitly selected, anchor capture % against the top strategy in this run
-        if oracle_denom is None or abs(oracle_denom) <= 1e-6:
+        # If Oracle was not explicitly selected, anchor capture % against the top strategy in this run.
+        # If the benchmark ceiling is <= 0 (all strategies loss-making), report NaN rather than distorting via 1e-6.
+        if oracle_denom is None:
             all_nets = []
             for _, _, recs, ast, _ in raw_runs:
                 yrs = (len(recs) * ast.dt_hours) / 8760.0
                 all_nets.append(sum(r.net_profit_gbp for r in recs) / (active_asset_cfg.p_max_mw * 1000.0 * yrs))
-            oracle_denom = max(max(all_nets, default=1.0), 1e-6)
+            oracle_denom = max(all_nets) if all_nets else float("nan")
+        valid_oracle_denom = (oracle_denom is not None) and math.isfinite(oracle_denom) and (oracle_denom > 1e-6)
 
         for sid, strat_label, recs, ast, times in raw_runs:
             n = len(recs)
@@ -967,7 +974,7 @@ def run_interactive_what_if(
             lev_k = sum(r.levies_gbp for r in recs) * scale_k
             deg_k = sum(r.deg_gbp for r in recs) * scale_k
             net_k = sum(r.net_profit_gbp for r in recs) * scale_k
-            cap_pct = 100.0 * net_k / oracle_denom
+            cap_pct = (100.0 * net_k / oracle_denom) if valid_oracle_denom else float("nan")
             efc_d = (ast.total_discharged_mwh / active_asset_cfg.e_max_mwh) / max(days, 1e-9)
             rf = compute_rainflow_fade_pct(
                 ast.soc_trace,
@@ -1073,7 +1080,7 @@ def run_interactive_what_if(
 
         ann_h2 = done_asset.total_h2_prod_kg * ann_factor
         ann_lchs_h2 = done_asset.lchs_compliant_h2_kg * ann_factor
-        ann_pwr_lev = -sum(r.wholesale_gbp + r.bm_gbp + r.levies_gbp for r in recs) * ann_factor
+        ann_pwr_lev = -sum(r.wholesale_gbp + r.bm_gbp + r.imbalance_gbp + r.levies_gbp for r in recs) * ann_factor
         ann_wear_st = -sum(r.deg_gbp for r in recs) * ann_factor
 
         ov = evaluate_electrolyser_financials(
@@ -1104,6 +1111,7 @@ def run_interactive_what_if(
             "median_solve_ms": med_ms,
             "total_physics_violations": int(done_asset.physics_violations),
             "lcoh_p50_gbp_per_kg": ov["lcoh_gbp_per_kg_stats"]["p50"],
+            "lcha_strike_gbp_per_kg": float(req.asset_cfg.lcha_strike_gbp_per_kg),
             "lchs_compliance_pct": ov["lchs_compliance_pct_mean"],
             "irr_real_p50_pct": 100.0 * ov["irr_real_stats"]["p50"],
             "cold_starts": int(done_asset.cold_starts),
@@ -1373,10 +1381,10 @@ def build_panel1_revenue_stack_figure(
             })
 
     net_vals = [float(r.get("net_mean_k_mw_yr", r.get("net_p50_k_mw_yr", 0.0))) for r in rows]
-    cap_txt = [
-        f"£{v:.1f}k ({float(r.get('capture_ratio_mean_pct', 100.0)):.0f}%)"
-        for v, r in zip(net_vals, rows)
-    ]
+    cap_txt: List[str] = []
+    for v, r in zip(net_vals, rows):
+        cap_v = float(r.get("capture_ratio_mean_pct", float("nan")))
+        cap_txt.append(f"£{v:.1f}k ({cap_v:.0f}%)" if math.isfinite(cap_v) else f"£{v:.1f}k (N/A)")
     traces.append({
         "type": "scatter",
         "mode": "markers+text",
@@ -1525,6 +1533,12 @@ def build_panel2_dispatch_replay_figure(
             "fillcolor": "rgba(239, 68, 68, 0.10)", "line": {"width": 0}, "layer": "below",
         })
 
+    max_shapes = 60
+    shapes_truncated = max(0, len(shapes) - max_shapes)
+    row1_title = "GB Half-Hourly Prices (£/MWh) & Realized BM Skips (Red Shading = Export Constraint)"
+    if shapes_truncated > 0:
+        row1_title += f" [{shapes_truncated} extra constraint bands omitted]"
+
     subplot_cfg = {
         "rows": 3,
         "cols": 1,
@@ -1532,7 +1546,7 @@ def build_panel2_dispatch_replay_figure(
         "vertical_spacing": 0.07,
         "row_heights": [0.36, 0.34, 0.30],
         "subplot_titles": (
-            "GB Half-Hourly Prices (£/MWh) & Realized BM Skips (Red Shading = Export Constraint)",
+            row1_title,
             "Metered Asset Dispatch (MW)" + (" & Grid Carbon Intensity" if asset_type == "electrolyser" else ""),
             f"{soc_label} & Cumulative Profit (£k)",
         ),
@@ -1546,7 +1560,8 @@ def build_panel2_dispatch_replay_figure(
         "title": title,
         "barmode": "relative",
         "height": 680,
-        "shapes": shapes[:60],  # Cap shape count for smooth browser rendering
+        "shapes": shapes[:max_shapes],  # Cap shape count for smooth browser rendering
+        "meta": {"shapes_truncated": shapes_truncated},
         "_axis_updates": [
             ("yaxis", {"title_text": "£/MWh", "row": 1, "col": 1, "secondary_y": False}),
             ("yaxis", {"title_text": "MW", "row": 2, "col": 1, "secondary_y": False}),
@@ -1621,8 +1636,16 @@ def build_panel3_tail_risk_distribution_figure(
             "marker": {"symbol": "diamond", "size": 11, "color": PALETTE["rose"]},
         })
 
+    max_obs_per_strat = max(
+        (len(tr.get("y", [])) for tr in traces if tr.get("type") == "box"),
+        default=0,
+    )
+    eff_title = title
+    if max_obs_per_strat <= 1 and "Single Episode" not in eff_title:
+        eff_title = f"{title} — Single Episode (Run Stage 5 MC for Distribution)"
+
     layout = {
-        "title": title,
+        "title": eff_title,
         "yaxis": {"title": "Annualized Net Profit (£k / MW / yr)"},
         "xaxis": {"title": "Strategy"},
         "height": 430,
@@ -1648,7 +1671,10 @@ def build_panel3_risk_return_frontier_figure(
         lbl = str(r.get("strategy_label", r.get("strategy_id", "Unknown")))
         cvar5 = float(r.get("net_cvar5_k_mw_yr", r.get("net_p10_k_mw_yr", r.get("net_mean_k_mw_yr", 0.0))))
         mean_v = float(r.get("net_mean_k_mw_yr", 0.0))
-        cap = max(10.0, float(r.get("capture_ratio_mean_pct", 50.0)))
+        raw_cap = float(r.get("capture_ratio_mean_pct", float("nan")))
+        cap_is_fin = math.isfinite(raw_cap)
+        marker_sz = min(30.0, max(12.0, max(10.0, raw_cap) * 0.25)) if cap_is_fin else 14.0
+        cap_str = f"{raw_cap:.1f}%" if cap_is_fin else "N/A"
         ms = float(r.get("median_solve_ms", 0.0))
         traces.append({
             "type": "scatter",
@@ -1659,7 +1685,7 @@ def build_panel3_risk_return_frontier_figure(
             "text": [lbl.split(".")[0] if "." in lbl else lbl],
             "textposition": "top center",
             "marker": {
-                "size": min(30.0, max(12.0, cap * 0.25)),
+                "size": marker_sz,
                 "color": STRATEGY_COLORS[idx % len(STRATEGY_COLORS)],
                 "line": {"color": "#FFFFFF", "width": 1.5},
             },
@@ -1667,12 +1693,14 @@ def build_panel3_risk_return_frontier_figure(
                 f"<b>{lbl}</b><br>"
                 f"Mean Net: £{mean_v:.1f}k/MW/yr<br>"
                 f"CVaR-5%: £{cvar5:.1f}k/MW/yr<br>"
-                f"Capture: {cap:.1f}% | Median Solve: {ms:.1f} ms<extra></extra>"
+                f"Capture: {cap_str} | Median Solve: {ms:.1f} ms<extra></extra>"
             ),
         })
 
+    is_single_ep = all(int(r.get("n_years", 2)) <= 1 for r in rows)
+    eff_title = f"{title} — Single Episode" if (is_single_ep and "Single Episode" not in title) else title
     layout = {
-        "title": title,
+        "title": eff_title,
         "xaxis": {"title": "Downside Tail Risk: CVaR-5% (£k / MW / yr)"},
         "yaxis": {"title": "Expected Annual Net Profit (£k / MW / yr)"},
         "height": 420,
@@ -1744,9 +1772,11 @@ def build_panel4_bess_bankability_figure(
 
 def build_panel4_electrolyser_lcoh_figure(
     overlay_map: Dict[str, Dict[str, Any]],
-    lcha_strike_gbp_per_kg: float = 8.03,
-    title: str = "Panel 4: Electrolyser LCOH Breakdown (£/kg) vs. HAR1 LCHA Strike (£8.03/kg)",
+    lcha_strike_gbp_per_kg: float = 9.49,
+    title: Optional[str] = None,
 ) -> FigureLike:
+    if title is None:
+        title = f"Panel 4: Electrolyser LCOH Breakdown (£/kg) vs. HAR1 LCHA Strike (£{lcha_strike_gbp_per_kg:.2f}/kg HHV)"
     """
     Build Panel 4 (Electrolyser mode): Stacked LCOH breakdown (£/kg) across
     scenarios (e.g., Baseline BICS Exempt vs. Gross Levy Cliff) with the HAR1
@@ -1905,7 +1935,14 @@ def build_panel5_degradation_and_latency_figure(
     rf_fade = [float(r.get("rainflow_fade_mean_pct_yr", 0.0)) for r in rows]
     efc = [float(r.get("efc_per_day_mean", 0.0)) for r in rows]
     solve_ms = [max(0.05, float(r.get("median_solve_ms", 0.0))) for r in rows]
-    cap_pct = [float(r.get("capture_ratio_mean_pct", 100.0)) for r in rows]
+    raw_caps = [float(r.get("capture_ratio_mean_pct", float("nan"))) for r in rows]
+    lat_x = [x for x, c in zip(solve_ms, raw_caps) if math.isfinite(c)]
+    lat_y = [c for c in raw_caps if math.isfinite(c)]
+    lat_txt = [
+        (lbl.split(".")[0] if "." in lbl else lbl)
+        for lbl, c in zip(labels, raw_caps)
+        if math.isfinite(c)
+    ]
 
     traces: List[Dict[str, Any]] = [
         {
@@ -1922,8 +1959,8 @@ def build_panel5_degradation_and_latency_figure(
         },
         {
             "type": "scatter", "mode": "markers+text", "name": "Latency vs Capture",
-            "x": solve_ms, "y": cap_pct,
-            "text": [lbl.split(".")[0] if "." in lbl else lbl for lbl in labels],
+            "x": lat_x, "y": lat_y,
+            "text": lat_txt,
             "textposition": "top center",
             "marker": {"size": 13, "color": PALETTE["teal"], "line": {"color": "#FFFFFF", "width": 1.5}},
             "hovertemplate": "<b>%{text}</b><br>Median Solve: %{x:.1f} ms<br>Capture: %{y:.1f}%<extra></extra>",
@@ -1976,10 +2013,31 @@ def build_scorecard_csv(scorecards: Sequence[Dict[str, Any]]) -> str:
     return buf.getvalue()
 
 
+def build_sample_window_warning(n_years: int, n_days: int) -> Optional[str]:
+    """
+    Return an actionable sample-size warning when annualizing short or single-seed
+    runs (`n_years < 5` or `n_days < 30`) so headline IRRs and collapsed P10/P50/P90
+    distributions are never mistaken for bankable multi-year valuations.
+    """
+    if n_years >= 5 and n_days >= 30:
+        return None
+    ann_mult = 8760.0 / max(float(n_days) * 24.0, 1.0)
+    parts: List[str] = []
+    if n_days < 30:
+        parts.append(f"{n_days}-day window scales cashflows by {ann_mult:.1f}x")
+    if n_years < 5:
+        parts.append(f"{n_years} episode(s) cannot populate a bankable P10/P50/P90/CVaR-5% tail")
+    return (
+        "Directional Short-Window Estimate (" + "; ".join(parts) + "). "
+        "Run Stage 5 CRNMonteCarloRunner with ≥5 years / ≥30 days for investment-grade IRR & CVaR-5%."
+    )
+
+
 def _format_kpi_cards_for_report(
     primary_sc: Dict[str, Any],
     asset_type: str,
     deltas: Optional[Dict[str, float]] = None,
+    short_sample: bool = False,
 ) -> List[Tuple[str, str, str]]:
     """Build `(label, value, subtext)` cards matching the dashboard KPI ribbon."""
     cards: List[Tuple[str, str, str]] = []
@@ -1991,38 +2049,40 @@ def _format_kpi_cards_for_report(
     )
     cards.append(("Net Profit (P50)", f"£{net_k:.1f}k / MW / yr", net_sub))
 
+    irr_tag = "Directional (Short Window)" if short_sample else "15-Year Pre-Tax Real"
     if asset_type == "bess":
-        cap = float(primary_sc.get("capture_ratio_mean_pct", 100.0))
+        cap = float(primary_sc.get("capture_ratio_mean_pct", float("nan")))
         irr_p50 = float(primary_sc.get("irr_real_p50_pct", float("nan")))
         rf = float(primary_sc.get("rainflow_fade_mean_pct_yr", 0.0))
         irr_sub = (
             f"Policy Δ: {deltas['irr_delta_pp']:+.2f} pp"
-            if deltas and "irr_delta_pp" in deltas
-            else "15-Year Pre-Tax Real"
+            if deltas and "irr_delta_pp" in deltas and math.isfinite(float(deltas["irr_delta_pp"]))
+            else irr_tag
         )
-        cards.append(("Capture Ratio", f"{cap:.1f}%", "vs. Benchmark Ceiling"))
+        cards.append(("Capture Ratio", f"{cap:.1f}%" if math.isfinite(cap) else "N/A", "vs. Benchmark Ceiling"))
         cards.append(("15y Real IRR (P50)", f"{irr_p50:.1f}%" if math.isfinite(irr_p50) else "N/A", irr_sub))
         cards.append(("Rainflow Fade", f"{rf:.2f}% / yr", "ASTM E1049-85 Ex-Post"))
     elif asset_type == "electrolyser":
         lcoh = float(primary_sc.get("lcoh_p50_gbp_per_kg", 0.0))
         lchs = float(primary_sc.get("lchs_compliance_pct", 100.0))
         irr_p50 = float(primary_sc.get("irr_real_p50_pct", float("nan")))
+        strike_v = float(primary_sc.get("lcha_strike_gbp_per_kg", 9.49))
         lcoh_sub = (
             f"Policy Δ: {deltas['lcoh_delta_gbp_per_kg']:+.2f}/kg"
-            if deltas and "lcoh_delta_gbp_per_kg" in deltas
-            else "vs. £8.03/kg HAR1 Strike"
+            if deltas and "lcoh_delta_gbp_per_kg" in deltas and math.isfinite(float(deltas["lcoh_delta_gbp_per_kg"]))
+            else f"vs. £{strike_v:.2f}/kg HAR1 HHV Strike"
         )
         cards.append(("LCOH (P50)", f"£{lcoh:.2f} / kg", lcoh_sub))
         cards.append(("LCHS v4 Compliance", f"{lchs:.1f}%", "≤ 43.6 gCO2e/kWh Gate"))
-        cards.append(("15y Real IRR (P50)", f"{irr_p50:.1f}%" if math.isfinite(irr_p50) else "N/A", "HAR1 LCHA Valuation"))
+        cards.append(("15y Real IRR (P50)", f"{irr_p50:.1f}%" if math.isfinite(irr_p50) else "N/A", "Directional (Short Window)" if short_sample else "HAR1 LCHA Valuation"))
     else:  # h2mn_flow
         ldes_k = float(primary_sc.get("ldes_settled_p50_k_mw_yr", net_k))
         irr_l = float(primary_sc.get("ldes_irr_25yr_p50_pct", float("nan")))
         irr_m = float(primary_sc.get("merchant_irr_25yr_p50_pct", float("nan")))
         ldes_sub = (
             f"Policy Δ: {deltas['ldes_irr_delta_pp']:+.2f} pp"
-            if deltas and "ldes_irr_delta_pp" in deltas
-            else "Ofgem Window 2 Cap & Floor"
+            if deltas and "ldes_irr_delta_pp" in deltas and math.isfinite(float(deltas["ldes_irr_delta_pp"]))
+            else ("Directional (Short Window)" if short_sample else "Ofgem Window 2 Cap & Floor")
         )
         cards.append(("LDES Settled (P50)", f"£{ldes_k:.1f}k / MW / yr", "Floor £85k / Soft Cap £155k"))
         cards.append(("25y LDES IRR", f"{irr_l:.1f}%" if math.isfinite(irr_l) else "N/A", ldes_sub))
@@ -2044,6 +2104,7 @@ def build_shareable_html_report(
     deltas: Optional[Dict[str, float]] = None,
     metadata: Optional[Dict[str, Any]] = None,
     include_plotlyjs: Union[bool, str] = "cdn",
+    sample_warning: Optional[str] = None,
 ) -> str:
     """
     Assemble a single self-contained, print-friendly interactive HTML report
@@ -2069,7 +2130,9 @@ def build_shareable_html_report(
     kpi_html = ""
     active_sc = primary_sc or (scorecards[0] if scorecards else None)
     if active_sc:
-        cards = _format_kpi_cards_for_report(active_sc, asset_type, deltas=deltas)
+        cards = _format_kpi_cards_for_report(
+            active_sc, asset_type, deltas=deltas, short_sample=bool(sample_warning)
+        )
         kpi_cards_inner = "".join(
             f'<div class="kpi-card">'
             f'<div class="kpi-label">{esc(lbl)}</div>'
@@ -2257,6 +2320,16 @@ def build_shareable_html_report(
       color: var(--slate);
     }}
     .delta-pill {{ background: #F0FDFA; border-color: #99F6E4; color: #115E59; }}
+    .warn-banner {{
+      background: #FFFBEB;
+      border: 1px solid #FCD34D;
+      border-left: 4px solid #D97706;
+      color: #92400E;
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      font-size: 0.88rem;
+    }}
     .kpi-grid {{
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -2314,6 +2387,7 @@ def build_shareable_html_report(
       <button class="print-btn no-print" onclick="window.print()">Print / Save All Panels as PDF</button>
     </header>
     <div class="pill-row">{pills_html}</div>
+    {f'<div class="warn-banner"><strong>Sample Window Caution:</strong> {esc(sample_warning)}</div>' if sample_warning else ''}
     {kpi_html}
     {delta_html}
     {''.join(panels_html_parts)}
@@ -2340,7 +2414,7 @@ def _render_kpi_ribbon(scorecard_row: Dict[str, Any], asset_type: str, overlay: 
 
     c1.metric("Net Profit (P50)", f"£{net_k:.1f}k / MW / yr")
     if asset_type == "bess":
-        c2.metric("Capture Ratio", f"{cap:.1f}%")
+        c2.metric("Capture Ratio", f"{cap:.1f}%" if math.isfinite(cap) else "N/A")
         irr_p50 = float(scorecard_row.get("irr_real_p50_pct", float("nan")))
         c3.metric("15y Real IRR (P50)", f"{irr_p50:.1f}%" if math.isfinite(irr_p50) else "N/A")
         rf = float(scorecard_row.get("rainflow_fade_mean_pct_yr", 0.0))
@@ -2498,6 +2572,7 @@ def render_streamlit_app(
                         def_capex_e = 160.0
                         def_fom_k = 18.0
                         def_rtm_pct = 8.0
+                        def_cm_price = CM_T4_COHORT_PRICES["2029/30"]  # £27.10/kW/yr (March 2026 T-4)
                     else:
                         def_eac_scale = 1.00
                         def_eac_cap = float(min(selected_asset_cfg.dfr_unit_cap_mw, selected_asset_cfg.p_max_mw))
@@ -2505,6 +2580,7 @@ def render_streamlit_app(
                         def_capex_e = float(selected_asset_cfg.capex_energy_gbp_per_kwh)
                         def_fom_k = 12.0
                         def_rtm_pct = 0.0
+                        def_cm_price = CM_T4_COHORT_PRICES["2027/28"]  # £65.00/kW/yr peak cohort
 
                     eac_scale_val = st.slider(
                         "EAC Saturation / SoE-Drag Multiplier",
@@ -2532,12 +2608,18 @@ def render_streamlit_app(
                         "RTM / Optimizer Fee (% Merchant Net)",
                         min_value=0.0, max_value=20.0, value=def_rtm_pct, step=1.0,
                     )
+                    cm_price_val = st.slider(
+                        "Capacity Market T-4 Clearing Price (£/kW/yr)",
+                        min_value=10.0, max_value=75.0, value=float(def_cm_price), step=0.5,
+                        help="2029/30 T-4 cleared at £27.10/kW/yr (Mar 2026) vs £60–65/kW/yr in 2027/28–2028/29.",
+                    )
                     effective_asset_cfg = dataclasses.replace(
                         selected_asset_cfg,
                         capex_power_gbp_per_kw=capex_p_val,
                         capex_energy_gbp_per_kwh=capex_e_val,
                     )
                     bess_fin_cfg = BESSFinancialConfig(
+                        cm_clearing_price_gbp_per_kw_yr=cm_price_val,
                         fixed_om_gbp_per_mw_yr=fom_k_val * 1000.0,
                         rtm_optimizer_fee_pct=rtm_pct_val,
                     )
@@ -2563,18 +2645,30 @@ def render_streamlit_app(
             )
 
             run_clicked = st.button("🚀 Run Policy What-If Comparison", type="primary", use_container_width=True)
-            base_cache_key = (
-                asset_key,
-                loc_key,
-                n_days,
-                crn_seed,
-                bess_strats,
-                fast_mode_val,
-                eac_scale_val,
-                eac_cap_val,
-                effective_asset_cfg,
-                bess_fin_cfg,
-            )
+            if a_type == "bess":
+                base_cache_key: Tuple[Any, ...] = (
+                    a_type,
+                    asset_key,
+                    loc_key,
+                    n_days,
+                    crn_seed,
+                    tuple(sorted(set(bess_strats))),
+                    fast_mode_val,
+                    eac_scale_val,
+                    eac_cap_val,
+                    effective_asset_cfg,
+                    bess_fin_cfg,
+                )
+            else:
+                base_cache_key = (
+                    a_type,
+                    asset_key,
+                    loc_key,
+                    n_days,
+                    crn_seed,
+                    fast_mode_val,
+                    effective_asset_cfg,
+                )
             full_cache_key = (base_cache_key, toggles)
             first_load = "stage7_what_if_cmp" not in st.session_state
 
@@ -2611,6 +2705,7 @@ def render_streamlit_app(
                     "eac_cap_mw": eac_cap_val,
                     "fixed_om_k": bess_fin_cfg.fixed_om_gbp_per_mw_yr / 1000.0,
                     "rtm_fee_pct": bess_fin_cfg.rtm_optimizer_fee_pct,
+                    "cm_price_kw": bess_fin_cfg.resolved_cm_clearing_price(),
                 }
             else:
                 what_if_cmp = st.session_state["stage7_what_if_cmp"]
@@ -2676,6 +2771,17 @@ def render_streamlit_app(
         primary_sc = scorecards[0] if scorecards else {}
         primary_sid = str(primary_sc.get("strategy_id", ""))
 
+    if what_if_cmp is not None:
+        sample_warning = build_sample_window_warning(n_years=1, n_days=what_if_cmp["policy"].n_days)
+    else:
+        assert active_bundle is not None
+        sample_warning = build_sample_window_warning(
+            n_years=int(active_bundle["n_years"]),
+            n_days=int(active_bundle["days_per_year"]),
+        )
+    if sample_warning:
+        st.warning(f"⚠️ {sample_warning}")
+
     if primary_sc:
         _render_kpi_ribbon(primary_sc, asset_type, overlays.get(primary_sid))
 
@@ -2707,7 +2813,7 @@ def render_streamlit_app(
             ov_map["Policy What-If"] = what_if_cmp["policy"].financial_overlays["electrolyser_mpc"]
         elif overlays:
             ov_map = overlays
-        strike = getattr(selected_asset_cfg, "lcha_strike_gbp_per_kg", 8.03)
+        strike = getattr(selected_asset_cfg, "lcha_strike_gbp_per_kg", 9.49)
         fig4 = build_panel4_electrolyser_lcoh_figure(ov_map, lcha_strike_gbp_per_kg=strike)
     else:
         fl_cfg = selected_asset_cfg if isinstance(selected_asset_cfg, H2MnFlowConfig) else H2MnFlowConfig()
@@ -2772,6 +2878,7 @@ def render_streamlit_app(
                 cap_txt = f"{cal_meta['eac_cap_mw']:.0f} MW" if cal_meta.get("eac_cap_mw") is not None else "Full"
                 report_meta["EAC Calibration"] = f"{cal_meta.get('eac_scale', 1.0):.2f}x | Cap {cap_txt}"
                 report_meta["Commercial OpEx"] = (
+                    f"CM £{cal_meta.get('cm_price_kw', 27.10):.2f}/kW/yr | "
                     f"FOM £{cal_meta.get('fixed_om_k', 12.0):.0f}k/MW/yr | RTM {cal_meta.get('rtm_fee_pct', 0.0):.0f}%"
                 )
             export_stem = f"gbflex_whatif_{asset_type}_{what_if_cmp['policy'].seed}"
@@ -2814,6 +2921,7 @@ def render_streamlit_app(
             deltas=report_deltas,
             metadata=report_meta,
             include_plotlyjs=True if offline_embed else "cdn",
+            sample_warning=sample_warning,
         )
         scorecard_csv = build_scorecard_csv(scorecards)
 
@@ -2979,6 +3087,7 @@ from gbflex.dashboard.figures import (
     build_panel4_h2mn_ldes_payoff_figure,
     build_panel4_policy_delta_figure,
     build_panel5_degradation_and_latency_figure,
+    build_sample_window_warning,
     build_scorecard_csv,
     build_shareable_html_report,
 )
@@ -3005,6 +3114,7 @@ __all__ = [
     "build_panel4_h2mn_ldes_payoff_figure",
     "build_panel4_policy_delta_figure",
     "build_panel5_degradation_and_latency_figure",
+    "build_sample_window_warning",
     "build_scorecard_csv",
     "build_shareable_html_report",
     "compare_policy_what_if",
@@ -3072,6 +3182,7 @@ from stage7_dashboard import (
     build_panel4_h2mn_ldes_payoff_figure,
     build_panel4_policy_delta_figure,
     build_panel5_degradation_and_latency_figure,
+    build_sample_window_warning,
     build_scorecard_csv,
     build_shareable_html_report,
 )
@@ -3087,6 +3198,7 @@ __all__ = [
     "build_panel4_h2mn_ldes_payoff_figure",
     "build_panel4_policy_delta_figure",
     "build_panel5_degradation_and_latency_figure",
+    "build_sample_window_warning",
     "build_scorecard_csv",
     "build_shareable_html_report",
 ]
@@ -3137,6 +3249,7 @@ from stage7_dashboard import (
     test_panel2_dispatch_replay_figure_builder,
     test_panel3_tail_risk_and_frontier_figure_builders,
     test_panel4_financial_bankability_figure_builders_all_assets,
+    test_audit_remediation_capture_nan_stage6_guard_truncation_and_electrolyser_imbalance,
     test_panel5_degradation_and_latency_figure_builders,
     test_realistic_irr_calibration_cvar_zero_violations_and_directional_eac,
     test_shareable_html_report_and_csv_export,
@@ -3180,7 +3293,7 @@ def install_stage7_modules(root_dir: Path, overwrite: bool = True) -> None:
             )
             init_file.write_text(txt + addition, encoding="utf-8")
             print("  [PATCH] src/gbflex/__init__.py (exported Stage 7 dashboard API)")
-    print("Done. Run `pytest -v` to verify all 74 tests, or `streamlit run app/dashboard.py`!")
+    print("Done. Run `pytest -v` to verify all 77 tests, or `streamlit run app/dashboard.py`!")
 
 
 # =============================================================================
@@ -3367,7 +3480,7 @@ def test_panel4_financial_bankability_figure_builders_all_assets() -> None:
 
     # 2. Electrolyser LCOH vs HAR1 Strike
     el_ov = evaluate_electrolyser_financials([1_200_000.0], [1_200_000.0], [1_900_000.0], [320_000.0], ElectrolyserConfig())
-    d_el = _to_figure_dict(build_panel4_electrolyser_lcoh_figure({"BICS Exempt": el_ov}, lcha_strike_gbp_per_kg=8.03))
+    d_el = _to_figure_dict(build_panel4_electrolyser_lcoh_figure({"BICS Exempt": el_ov}, lcha_strike_gbp_per_kg=9.49))
     assert any("HAR1 LCHA Strike" in str(tr.get("name")) for tr in d_el["data"])
 
     # 3. H2-Mn Ofgem LDES Window 2 Cap-and-Floor Payoff Curve
@@ -3626,8 +3739,121 @@ def test_realistic_irr_calibration_cvar_zero_violations_and_directional_eac() ->
     assert any(tr.get("name") == "RTM Optimizer Fee" for tr in d4["data"])
 
 
+def test_audit_remediation_capture_nan_stage6_guard_truncation_and_electrolyser_imbalance() -> None:
+    """
+    Regression test covering the repository audit fixes:
+      1. Loss-making runs report NaN capture ratio (never 1e-6 clamped explosion) & render cleanly.
+      2. Explicit RuntimeError when Stage 6 strategies are requested with HAS_STAGE6=False.
+      3. Panel 2 flags truncated constraint shading in layout.meta & subplot title when > 60 bands.
+      4. Sample window warning triggers on short/single-episode runs and appears in HTML report.
+      5. CM delivery cohort lookup (2029/30 £27.10 vs 2027/28 £65.00), HHV £9.49/kg strike,
+         unified EAC fallback defaults, CVaR cached BM netting, and Electrolyser FPN imbalance.
+    """
+    # 1. Loss-making BESS run -> capture_ratio_mean_pct is NaN (not inverted/exploded)
+    cfg = BESSConfig()
+    loc_loss = dataclasses.replace(PRESET_LOCATIONS["scotland_north_b4"], wider_gen_tnuos_gbp_per_mw_yr=500_000.0)
+    res_loss = run_interactive_what_if(
+        WhatIfRequest(
+            asset_cfg=cfg,
+            location_cfg=loc_loss,
+            n_days=2,
+            seed=713,
+            bess_strategies=("heuristic",),
+            eac_price_scale=0.0,
+        )
+    )
+    assert res_loss.scorecards[0]["net_mean_k_mw_yr"] < 0.0
+    assert math.isnan(res_loss.scorecards[0]["capture_ratio_mean_pct"])
+    d1 = _to_figure_dict(build_panel1_revenue_stack_figure(res_loss.scorecards))
+    assert any("N/A" in str(t) for tr in d1["data"] for t in (tr.get("text") or []))
+    _to_figure_dict(build_panel3_risk_return_frontier_figure(res_loss.scorecards))
+    _to_figure_dict(build_panel5_degradation_and_latency_figure(res_loss.scorecards))
+
+    # 2. Explicit RuntimeError when HAS_STAGE6 is toggled False
+    global HAS_STAGE6
+    orig_s6 = HAS_STAGE6
+    try:
+        HAS_STAGE6 = False
+        try:
+            _build_bess_what_if_strategy("cvar_mpc", cfg, PRESET_LOCATIONS["south_wales_z21"])
+            raise AssertionError("Expected RuntimeError when HAS_STAGE6=False")
+        except RuntimeError as exc:
+            assert "stage6_advanced_strategies.py" in str(exc)
+    finally:
+        HAS_STAGE6 = orig_s6
+
+    # 3. Panel 2 shape truncation notice (> 60 alternating constraint bands)
+    alt_rows = [
+        {
+            "t": i,
+            "timestamp_utc": f"2026-10-{18 + i // 48:02d}T{(i % 48) // 2:02d}:{(i % 2) * 30:02d}",
+            "da_price": 50.0,
+            "bm_offer_price": 80.0,
+            "bm_bid_price": 20.0,
+            "grid_ci_g_per_kwh": 40.0,
+            "boundary_constrained": (i % 2 == 0),
+            "p_net_metered": 0.0,
+            "soc_or_tank": 0.5,
+            "bm_skipped": False,
+            "net_profit_gbp": 0.0,
+        }
+        for i in range(130)  # 65 distinct constrained single-SP bands -> 5 truncated
+    ]
+    d2 = _to_figure_dict(build_panel2_dispatch_replay_figure(alt_rows, asset_type="bess"))
+    assert d2["layout"]["meta"]["shapes_truncated"] == 5
+
+    # 4. Short-window warning & HTML banner
+    warn_7d = build_sample_window_warning(n_years=1, n_days=7)
+    assert warn_7d is not None and "52.1x" in warn_7d
+    assert build_sample_window_warning(n_years=10, n_days=365) is None
+    html_warn = build_shareable_html_report(
+        "Warn Check", "7d", "bess", res_loss.scorecards, [], primary_sc=res_loss.scorecards[0], sample_warning=warn_7d
+    )
+    assert "Sample Window Caution" in html_warn and "52.1x" in html_warn
+
+    # 5. CM cohort prices, HAR1 HHV strike, unified EAC defaults, CVaR BM netting & Electrolyser FPN imbalance
+    assert abs(BESSFinancialConfig(cm_delivery_cohort="2029/30").resolved_cm_clearing_price() - 27.10) < 1e-9
+    assert abs(BESSFinancialConfig(cm_delivery_cohort="2027/28").resolved_cm_clearing_price() - 65.00) < 1e-9
+    assert abs(ElectrolyserConfig().lcha_strike_gbp_per_kg - 9.49) < 1e-9
+    assert ElectrolyserConfig().lcha_strike_basis == "HHV"
+
+    from gb_flex_sim import AssetAction, DEFAULT_EAC_CLEARING_PRICES, GBMarketEnv
+    from stage2_data_pipeline import GBDataLakeBuilder
+
+    assert GBDataLakeBuilder.DEFAULT_EAC_PRICES == DEFAULT_EAC_CLEARING_PRICES
+
+    # Electrolyser forced from ON -> HOT_STANDBY by LCHS v4 ceiling incurs real SIP imbalance
+    loc_el = PRESET_LOCATIONS["south_wales_z21"]
+    sc_el = GBScenarioGenerator(loc_el, seed=713).generate(n_days=1)
+    sc_el.grid_ci_g_per_kwh[0] = 200.0  # Exceeds 43.6 g/kWh -> forces HOT_STANDBY despite ON FPN
+    sc_el.boundary_constrained[0] = False
+    sc_el.sip_price[0] = 40.0
+    env_el = GBMarketEnv(ElectrolyserAsset(ElectrolyserConfig()), loc_el, sc_el, realize_bm_skips=False)
+    env_el.reset()
+    _, _, _, rec_el = env_el.step(AssetAction(elec_mode=2, elec_power_mw=15.0))
+    assert abs(rec_el.imbalance_gbp) > 100.0
+
+    # CVaR cached step (idx > 0) nets p_off_mean and p_bid_mean so min(p_bid_bm, p_off_bm) == 0
+    if HAS_STAGE6 and TwoStageStochasticCVaRStrategy is not None:
+        cvar = TwoStageStochasticCVaRStrategy(cfg, horizon_steps=8, n_scenarios=3, reopt_every_steps=4, seed=713)
+        cvar._plan_cache = {
+            "action0": AssetAction(),
+            "p_ch_mean": np.array([0.0, 10.0]),
+            "p_dis_mean": np.array([0.0, 15.0]),
+            "p_bid_mean": np.array([0.0, 20.0]),
+            "p_off_mean": np.array([0.0, 35.0]),
+        }
+        cvar._plan_age = 1
+        sc_c = GBScenarioGenerator(loc_el, seed=713).generate(n_days=1)
+        cvar._last_efa_block_id = int(sc_c.efa_block_id[1])
+        cvar._active_efa_eac = AssetAction()
+        act_cached = cvar.act(LiIonBESS(cfg).get_state(), CausalMarketView(sc_c, tau=1, oracle=False))
+        assert min(act_cached.p_bid_bm, act_cached.p_off_bm) == 0.0
+        assert abs(act_cached.p_off_bm - 15.0) < 1e-6
+
+
 def run_all_stage7_tests() -> None:
-    """Execute all 12 offline-safe Stage 7 dashboard unit tests."""
+    """Execute all 13 offline-safe Stage 7 dashboard unit tests."""
     checks: List[Tuple[str, Callable[[], None]]] = [
         ("1. YAML Config Discovery (`configs/assets` & `configs/locations`)", test_discover_and_load_yaml_configs),
         ("2. Live GB Policy Toggles & Regulatory Invariants", test_apply_policy_toggles_preserves_gb_regulatory_rules),
@@ -3641,6 +3867,7 @@ def run_all_stage7_tests() -> None:
         ("10. Interactive Electrolyser BICS Levy Cliff & H2-Mn LDES What-If", test_what_if_runner_electrolyser_bics_cliff_and_h2mn_ldes),
         ("11. Shareable All-5-Panel HTML Report & Scorecard CSV Export", test_shareable_html_report_and_csv_export),
         ("12. Realistic IRR Calibration, CVaR 0-Violations & Directional EAC", test_realistic_irr_calibration_cvar_zero_violations_and_directional_eac),
+        ("13. Audit Fixes: NaN Capture, Stage 6 Guard, Truncation, CM/HHV & Imb", test_audit_remediation_capture_nan_stage6_guard_truncation_and_electrolyser_imbalance),
     ]
     print("=" * 90)
     print(
@@ -3730,7 +3957,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Stage 7 Interactive 5-Panel Streamlit + Plotly Dashboard & What-If Studio."
     )
-    parser.add_argument("--test", action="store_true", help="Run all 10 offline Stage 7 dashboard unit tests.")
+    parser.add_argument("--test", action="store_true", help="Run all 13 offline Stage 7 dashboard unit tests.")
     parser.add_argument(
         "--install-modules",
         action="store_true",
