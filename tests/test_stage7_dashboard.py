@@ -17,6 +17,7 @@ from stage7_dashboard import (
     test_panel2_dispatch_replay_figure_builder,
     test_panel3_tail_risk_and_frontier_figure_builders,
     test_panel4_financial_bankability_figure_builders_all_assets,
+    test_audit_remediation_capture_nan_stage6_guard_truncation_and_electrolyser_imbalance,
     test_panel5_degradation_and_latency_figure_builders,
     test_realistic_irr_calibration_cvar_zero_violations_and_directional_eac,
     test_shareable_html_report_and_csv_export,

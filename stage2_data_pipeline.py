@@ -84,6 +84,7 @@ from gb_flex_sim import (
     BESSConfig,
     BoundaryZone,
     CausalMarketView,
+    DEFAULT_EAC_CLEARING_PRICES,
     GBMarketEnv,
     LiIonBESS,
     LocationConfig,
@@ -867,17 +868,8 @@ class GBDataLakeBuilder:
     and converts them cleanly into `MarketScenario` objects for `gb_flex_sim.py`.
     """
 
-    # Fallback 2026 empirical EAC averages used only when local NESO EAC CSV is not supplied
-    DEFAULT_EAC_PRICES: Dict[str, float] = {
-        "eac_dcl": 4.50,
-        "eac_dch": 3.30,
-        "eac_dml": 7.60,
-        "eac_dmh": 5.20,
-        "eac_drl": 18.50,
-        "eac_drh": -8.57,
-        "eac_qr_pos": 4.00,
-        "eac_sr_pos": 3.85,
-    }
+    # Canonical blended GB EAC fallback averages (shared with pypsa_gb_bridge.py)
+    DEFAULT_EAC_PRICES: Dict[str, float] = dict(DEFAULT_EAC_CLEARING_PRICES)
 
     def __init__(
         self,

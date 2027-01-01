@@ -880,13 +880,12 @@ class TwoStageStochasticCVaRStrategy(BaseStrategy):
             return self._plan_cache["action0"]
 
         # Safe re-clamping if reopt_every_steps > 1:
-        # Net scenario-weighted wholesale means so charge & discharge remain strictly mutually exclusive.
+        # Net BOTH scenario-weighted wholesale AND BM means so cached steps never
+        # submit simultaneous charge/discharge or invalid opposing BM straddles.
         e_after_self = max(self.cfg.e_min_mwh, self.cfg.eta_self * float(state["e_mwh"]))
         net_wh = float(self._plan_cache["p_dis_mean"][idx]) - float(self._plan_cache["p_ch_mean"][idx])
         p_ch_wh = max(0.0, -net_wh)
         p_dis_wh = max(0.0, net_wh)
-        p_bid_bm = float(max(0.0, self._plan_cache["p_bid_mean"][idx]))
-        p_off_bm = float(max(0.0, self._plan_cache["p_off_mean"][idx]))
 
         r_low = base.r_dcl + base.r_dml + base.r_drl + base.r_qr_pos + base.r_sr_pos
         r_high = base.r_dch + base.r_dmh + base.r_drh
@@ -900,6 +899,10 @@ class TwoStageStochasticCVaRStrategy(BaseStrategy):
         )
         p_dis_wh = min(p_dis_wh, max_dis)
         p_ch_wh = min(p_ch_wh, max_ch)
+
+        net_bm = float(self._plan_cache["p_off_mean"][idx]) - float(self._plan_cache["p_bid_mean"][idx])
+        p_off_bm = min(max(0.0, net_bm), max(0.0, max_dis - p_dis_wh))
+        p_bid_bm = min(max(0.0, -net_bm), max(0.0, max_ch - p_ch_wh))
         return AssetAction(
             p_ch_wh=p_ch_wh,
             p_dis_wh=p_dis_wh,

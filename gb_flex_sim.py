@@ -173,7 +173,9 @@ class ElectrolyserConfig:
     h2_tank_max_kg: float = 12_000.0
     h2_tank_init_kg: float = 3_000.0
     h2_offtake_target_kg_per_sp: float = 110.0
-    lcha_strike_gbp_per_kg: float = 8.03  # HAR1 weighted avg ~£8.03/kg (LHV)
+    lcha_strike_gbp_per_kg: float = 9.49  # HAR1 weighted avg £241/MWh HHV (2022 prices -> £9.49/kg @ 39.39 kWh/kg HHV)
+    lcha_strike_basis: str = "HHV"        # "HHV" (official LCHA / LCHS v4 basis) or "LHV"
+    lcha_price_base_year: int = 2022      # Real CPI indexation base year (DESNZ HAR1 = 2022 £)
     water_consumables_gbp_per_kg: float = 0.04
     stack_wear_gbp_per_mwh: float = 4.50  # Provision for 60,000h stack life
     lchs_ci_limit_g_per_kwh: float = 43.6 # <= 20 gCO2e/MJ LHV at ~55 kWh/kg
@@ -297,6 +299,19 @@ PRESET_LOCATIONS: Dict[str, LocationConfig] = {
         curtailment_prob=0.0,
         curtailment_max_mw=500.0,
     ),
+}
+
+# Canonical blended fallback GB EAC clearing prices (£/MW/h) shared across
+# Stage 2 (`stage2_data_pipeline.py`) and Stage 3 (`pypsa_gb_bridge.py`).
+DEFAULT_EAC_CLEARING_PRICES: Dict[str, float] = {
+    "eac_dcl": 4.20,
+    "eac_dch": 3.10,
+    "eac_dml": 6.40,
+    "eac_dmh": 4.50,
+    "eac_drl": 11.50,
+    "eac_drh": -7.50,  # Negative clearing price: provider pays NESO
+    "eac_qr_pos": 3.80,
+    "eac_sr_pos": 3.50,
 }
 
 NMC_BESS_PRESET = BESSConfig(
@@ -1682,12 +1697,31 @@ class GBMarketEnv:
 
         # 4. Financial Settlement (Wholesale, BM, EAC, H2/LCHA, Imbalance, Levies, Wear)
         if isinstance(self.asset, ElectrolyserAsset):
-            # Final demand asset buys non-BM electricity at DA + BM curtailment portion at bm_bid_price
-            elec_mwh = phys["p_ch_real"] * dt_h
-            bm_mwh = min(elec_mwh, bm_bid_acc * dt_h)
-            wh_mwh = elec_mwh - bm_mwh
+            # Final demand asset: contract planned import (stack + compression) across DA + accepted BM curtailment
+            p_min_el = self.asset.cfg.p_min_frac * self.asset.cfg.p_max_mw
+            p_sb_el = self.asset.cfg.p_standby_frac * self.asset.cfg.p_max_mw
+            if int(action.elec_mode) == 0:
+                p_plan_import = 0.0
+            elif int(action.elec_mode) == 1:
+                p_plan_import = p_sb_el
+            else:
+                p_stack_plan = float(np.clip(action.elec_power_mw, p_min_el, self.asset.cfg.p_max_mw))
+                h2_plan_kg = self.asset.h2_production_kg(p_stack_plan)
+                p_comp_plan = (self.asset.cfg.compression_kwh_per_kg / 1000.0) * (h2_plan_kg / dt_h)
+                p_plan_import = p_stack_plan + p_comp_plan
+
+            plan_mwh = p_plan_import * dt_h
+            bm_mwh = min(plan_mwh, bm_bid_acc * dt_h)
+            wh_mwh = plan_mwh - bm_mwh
             wholesale_gbp = -wh_mwh * sc.da_price[t]
             bm_gbp = -bm_mwh * sc.bm_bid_price[t] if bm_mwh > 0.0 else 0.0
+
+            # Settle any deviation between realized metered draw and contracted FPN at single SIP
+            # (e.g., LCHS v4 override dropping ON -> HOT_STANDBY or H2 tank overflow trimming)
+            net_imb_mwh = (phys["p_net_metered"] - (-p_plan_import)) * dt_h
+            imbalance_gbp = net_imb_mwh * sc.sip_price[t] if abs(net_imb_mwh) > 1e-6 else 0.0
+
+            elec_mwh = phys["p_ch_real"] * dt_h
             levy_rate = (
                 self.asset.cfg.exempt_levy_gbp_per_mwh
                 if self.location.bics_eii_exempt
@@ -1695,7 +1729,6 @@ class GBMarketEnv:
             )
             levies_gbp = -elec_mwh * levy_rate
             h2_lcha_gbp = phys["h2_prod_kg"] * self.asset.cfg.lcha_strike_gbp_per_kg
-            imbalance_gbp = 0.0
         else:
             # Audit Fix #3: For H2-Mn flow storage, contract expected dynamic pumping parasitics
             # inside wholesale FPN procurement so active flow dispatch incurs zero phantom imbalance.

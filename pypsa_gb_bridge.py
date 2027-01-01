@@ -84,6 +84,7 @@ except ImportError:
 from gb_flex_sim import (
     BESSConfig,
     BoundaryZone,
+    DEFAULT_EAC_CLEARING_PRICES,
     ElectrolyserAsset,
     ElectrolyserConfig,
     ElectrolyserMPCStrategy,
@@ -750,17 +751,8 @@ class PyPSAGBBridge:
         sip_arr = np.where(np.isfinite(sip_combined), sip_combined, par1_sip)
 
         # 3. EAC Clearing Prices (optional external overlay + future-year saturation scaling)
-        # Use calibrated blended GB averages when no EAC map is supplied (not constant £18.50 24/7!)
-        blended_eac_defaults: Dict[str, float] = {
-            "eac_dcl": 4.20,
-            "eac_dch": 3.10,
-            "eac_dml": 6.40,
-            "eac_dmh": 4.50,
-            "eac_drl": 11.50,
-            "eac_drh": -7.50,  # Negative clearing price: provider pays NESO
-            "eac_qr_pos": 3.80,
-            "eac_sr_pos": 3.50,
-        }
+        # Canonical blended GB EAC fallback averages (shared with stage2_data_pipeline.py)
+        blended_eac_defaults: Dict[str, float] = dict(DEFAULT_EAC_CLEARING_PRICES)
         eac_arrays: Dict[str, np.ndarray] = {}
         scale = float(self.cfg.eac_scale_factor)
         for col, base_val in blended_eac_defaults.items():
@@ -1726,7 +1718,7 @@ def main() -> None:
             eac_scale=args.eac_scale,
             p462_active=args.p462,
         )
-2
+
 
 if __name__ == "__main__":
     main()
